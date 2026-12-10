@@ -15,14 +15,20 @@ class RentGoApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = ColorScheme.fromSeed(seedColor: const Color(0xFF0B6E4F));
+    final scheme = ColorScheme.fromSeed(seedColor: const Color(0xFF1769ED));
     return MaterialApp(
       title: 'RentGo',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        colorScheme: scheme,
+        colorScheme: scheme.copyWith(
+          primary: const Color(0xff1769ed),
+          onSurface: const Color(0xff152641),
+        ),
+        scaffoldBackgroundColor: const Color(0xfff6f9fd),
         useMaterial3: true,
-        inputDecorationTheme: const InputDecorationTheme(border: OutlineInputBorder()),
+        inputDecorationTheme: const InputDecorationTheme(
+          border: OutlineInputBorder(),
+        ),
         cardTheme: CardThemeData(
           elevation: 0,
           shape: RoundedRectangleBorder(
@@ -33,7 +39,8 @@ class RentGoApp extends StatelessWidget {
       ),
       home: ValueListenableBuilder(
         valueListenable: api.me,
-        builder: (context, me, _) => me == null ? const AuthScreen() : Shell(key: ValueKey(me['id'])),
+        builder: (context, me, _) =>
+            me == null ? const AuthScreen() : Shell(key: ValueKey(me['id'])),
       ),
     );
   }

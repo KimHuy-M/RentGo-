@@ -325,12 +325,20 @@ def remove_device(x:Device,u=Depends(user),c=Depends(db)):
     c.execute('DELETE FROM device WHERE person=%s AND token=%s',(u['id'],x.token))
     return {'removed':True}
 def push(c):
-    if not os.getenv('RENTGO_PUSH_URL'):return
+    direct=os.getenv('RENTGO_DIRECT_PUSH')=='1'
+    if not direct and not os.getenv('RENTGO_PUSH_URL'):return
     for n in c.execute("""SELECT * FROM notification WHERE sent_at IS NULL AND attempts<5 AND EXISTS(SELECT FROM device WHERE person=recipient) ORDER BY id LIMIT 20 FOR UPDATE SKIP LOCKED""").fetchall():
         sent=True
         for d in c.execute('SELECT token FROM device WHERE person=%s',(n['recipient'],)).fetchall():
-            try:deliver('PUSH',{'token':d['token'],'message':'RentGo update','id':n['id']})
-            except HTTPException:sent=False
+            try:
+                if direct:
+                    from backend.push_delivery import send
+                    send(d['token'])
+                else:
+                    deliver('PUSH',{'token':d['token'],'message':'RentGo update','id':n['id']})
+            except Exception as exc:
+                logging.warning('Delivery failed for notification %s (%s)',n['id'],type(exc).__name__)
+                sent=False
         c.execute('UPDATE notification SET attempts=attempts+1,sent_at=CASE WHEN %s THEN now() END WHERE id=%s',(sent,n['id']))
 
 class Reprice(Note):

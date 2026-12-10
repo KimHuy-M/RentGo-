@@ -22,14 +22,14 @@ Moment defaultPickup() {
 }
 
 class SearchScreen extends StatefulWidget {
-  const SearchScreen({super.key});
+  const SearchScreen({super.key,this.category});final String? category;
 
   @override
   State<SearchScreen> createState() => _SearchScreenState();
 }
 
 class _SearchScreenState extends State<SearchScreen> {
-  String? _category;
+  late String? _category=widget.category; String _query="";
   Moment _pickup = defaultPickup();
   late Moment _return = Moment(_pickup.day.add(const Duration(days: 1)), _pickup.minutes);
   Future<List>? _results;
@@ -72,6 +72,7 @@ class _SearchScreenState extends State<SearchScreen> {
               ),
           ]),
         ),
+        Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:TextField(decoration:const InputDecoration(labelText:'Vehicle name or location',prefixIcon:Icon(Icons.search)),onChanged:(v)=>setState(()=>_query=v.trim().toLowerCase()))),
         MomentPicker(label: 'Pickup', value: _pickup, onChanged: (m) => setState(() => _pickup = m)),
         MomentPicker(label: 'Return', value: _return, onChanged: (m) => setState(() => _return = m)),
         Padding(
@@ -95,9 +96,9 @@ class _SearchScreenState extends State<SearchScreen> {
                 return const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator()));
               }
               if (snap.hasError) return Message(icon: Icons.cloud_off, text: snap.error.toString(), action: 'Try again', onAction: _search);
-              final items = snap.data!;
+              final items = snap.data!.where((v)=>"${v['name']} ${v['location']}".toLowerCase().contains(_query)).toList();
               if (items.isEmpty) {
-                return const Message(icon: Icons.event_busy, text: 'No vehicles are free for these times. Try other dates or a different type.');
+                return const Message(icon: Icons.event_busy, text: 'No matches. Try another location, vehicle type or date.');
               }
               return Column(children: [
                 for (final v in items)

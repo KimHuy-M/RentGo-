@@ -19,6 +19,8 @@ UPDATE booking SET status='ST-03' WHERE id=b;
 INSERT INTO ledger(booking_id,actor,kind,amount) VALUES(b,u,'received',14);
 UPDATE booking SET status='ST-04' WHERE id=b;
 ASSERT (SELECT net_due=10 FROM rental_balance WHERE id=b);
+INSERT INTO ledger(booking_id,actor,kind,amount,reason) VALUES(b,u,'price_credit',2,'Agreed reduction');
+ASSERT (SELECT net_due=8 FROM rental_balance WHERE id=b);
 ASSERT (SELECT count(*)=3 FROM booking_event WHERE booking_id=b);
 INSERT INTO review(booking_id,stars) VALUES(b,5);
 BEGIN INSERT INTO review(booking_id,stars) VALUES(b,4); RAISE EXCEPTION 'Duplicate review'; EXCEPTION WHEN unique_violation THEN NULL; END;

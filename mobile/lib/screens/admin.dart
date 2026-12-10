@@ -9,12 +9,12 @@ import 'search.dart';
 
 /// Administrator dashboard: listing and fee moderation, reports, and accounts.
 class AdminScreen extends StatelessWidget {
-  const AdminScreen({super.key});
+  const AdminScreen({super.key,this.initialTab=0}); final int initialTab;
 
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 3,
+      length: 3,initialIndex:initialTab,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Administration'),

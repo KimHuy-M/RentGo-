@@ -74,6 +74,17 @@ def confirm(i:UUID,u=Depends(user),c=Depends(db)):
         event(c,i,u['id'],'confirmed',None);notify(c,b['owner_id'],i,'Pickup confirmed')
 class Grace(Note):
     minutes:int=Field(ge=1)
+@app.post('/api/bookings/{i}/grace-request')
+def request_grace(i:UUID,x:Grace,u=Depends(user),c=Depends(db)):
+    b=booking(c,i)
+    require(u['id']==b['customer'])
+    live(b,'ST-01')
+    require(x.minutes<=120,'Ask the Owner about a longer exception',409)
+    require(b['clock']<deadline(b) and b['grace_minutes']<x.minutes<(b['dropoff']-b['pickup']).total_seconds()/60,'Invalid grace',409)
+    event(c,i,u['id'],'customer_grace_request',str(x.minutes)+' '+x.reason)
+    notify(c,b['owner_id'],i,f'Customer requests {x.minutes} minutes of pickup grace. Open Rentals to adjust grace if approved.')
+    return {'pending_owner':True}
+
 @app.post('/api/bookings/{i}/grace')
 def grace(i:UUID,x:Grace,u=Depends(user),c=Depends(db)):
     b=booking(c,i);live(b,'ST-01')
@@ -103,7 +114,7 @@ def quote(i:UUID,u=Depends(user),c=Depends(db)):
 @app.get('/api/bookings/{i}/timeline')
 def timeline(i:UUID,u=Depends(user),c=Depends(db)):
     b=booking(c,i);visible(b,u)
-    return c.execute('SELECT kind,at_time,after_data FROM booking_event WHERE booking_id=%s ORDER BY id',(i,)).fetchall()
+    return c.execute("SELECT kind,at_time,after_data,CASE WHEN kind IN ('customer_grace_request','grace_request') THEN reason END AS request_detail FROM booking_event WHERE booking_id=%s ORDER BY id",(i,)).fetchall()
 
 def inspect_file(data):
     try:
@@ -320,12 +331,20 @@ def remove_device(x:Device,u=Depends(user),c=Depends(db)):
     c.execute('DELETE FROM device WHERE person=%s AND token=%s',(u['id'],x.token))
     return {'removed':True}
 def push(c):
-    if not os.getenv('RENTGO_PUSH_URL'):return
+    direct=os.getenv('RENTGO_DIRECT_PUSH')=='1'
+    if not direct and not os.getenv('RENTGO_PUSH_URL'):return
     for n in c.execute("""SELECT * FROM notification WHERE sent_at IS NULL AND attempts<5 AND EXISTS(SELECT FROM device WHERE person=recipient) ORDER BY id LIMIT 20 FOR UPDATE SKIP LOCKED""").fetchall():
         sent=True
         for d in c.execute('SELECT token FROM device WHERE person=%s',(n['recipient'],)).fetchall():
-            try:deliver('PUSH',{'token':d['token'],'message':'RentGo update','id':n['id']})
-            except HTTPException:sent=False
+            try:
+                if direct:
+                    from backend.push_delivery import send
+                    send(d['token'])
+                else:
+                    deliver('PUSH',{'token':d['token'],'message':'RentGo update','id':n['id']})
+            except Exception as exc:
+                logging.warning('Delivery failed for notification %s (%s)',n['id'],type(exc).__name__)
+                sent=False
         c.execute('UPDATE notification SET attempts=attempts+1,sent_at=CASE WHEN %s THEN now() END WHERE id=%s',(sent,n['id']))
 
 class Reprice(Note):

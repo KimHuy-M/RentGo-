@@ -1,0 +1,4 @@
+-r requirements.txt
+firebase-admin>=6,<8
+PyJWT[crypto]>=2.8,<3
+httpx[http2]>=0.27,<1

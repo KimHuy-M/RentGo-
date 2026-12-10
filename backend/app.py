@@ -174,3 +174,50 @@ def inbox(u=Depends(user),c=Depends(db)):
     return c.execute('SELECT * FROM notification WHERE recipient=%s ORDER BY id DESC',(u['id'],)).fetchall()
 
 from backend import operations, catalog
+
+class Profile(Body):
+    name: str = Field(min_length=1, max_length=100)
+    telegram_phone: str | None = Field(default=None, pattern=r'^\+[1-9][0-9]{7,14}$')
+
+@app.patch('/api/me')
+def edit_profile(x: Profile, u=Depends(user), c=Depends(db)):
+    name = x.name.strip()
+    require(name, 'Name required', 422)
+    same = x.telegram_phone == u['phone']
+    c.execute('UPDATE account SET display_name=%s,uses_telegram=%s,telegram_phone=%s WHERE id=%s',
+              (name, same, None if same else x.telegram_phone, u['id']))
+    return dict(u, display_name=name, uses_telegram=same, telegram_phone=None if same else x.telegram_phone)
+
+@app.get('/api/dashboard')
+def dashboard(u=Depends(user), c=Depends(db)):
+    i = u['id']
+    data = dict(
+        unread=c.execute('SELECT count(*) AS n FROM notification WHERE recipient=%s AND read_at IS NULL',(i,)).fetchone()['n'],
+        vehicles=c.execute("""SELECT v.id,v.name,v.category,v.location,v.rate::text AS rate,
+            round(avg(r.stars),1) AS rating FROM vehicle v
+            LEFT JOIN booking b ON b.vehicle_id=v.id
+            LEFT JOIN review r ON r.booking_id=b.id AND NOT r.hidden
+            WHERE v.listing='published' AND v.operational='available'
+            GROUP BY v.id ORDER BY avg(r.stars) DESC NULLS LAST,count(r.stars) DESC,v.name,v.id LIMIT 6""").fetchall(),
+        reviews=c.execute("""SELECT r.booking_id,r.stars,r.body,r.hidden,v.name FROM review r
+            JOIN booking b ON b.id=r.booking_id JOIN vehicle v ON v.id=b.vehicle_id
+            WHERE b.customer=%s ORDER BY r.created_at DESC""",(i,)).fetchall())
+    if 'owner' in u['roles']:
+        data['owner']=c.execute("""SELECT count(DISTINCT v.id) AS vehicles,
+            count(*) FILTER(WHERE b.status IN ('ST-01','ST-03')) AS active,
+            count(*) FILTER(WHERE b.status='ST-02') AS pending
+            FROM vehicle v LEFT JOIN booking b ON b.vehicle_id=v.id WHERE v.owner_id=%s""",(i,)).fetchone()
+        data['owner']['cash']=c.execute("""SELECT coalesce(sum(l.amount *
+            CASE WHEN l.reverses IS NULL THEN 1 ELSE -1 END *
+            CASE WHEN l.kind='refunded' THEN -1 ELSE 1 END),0)::text AS cash
+            FROM ledger l JOIN booking b ON b.id=l.booking_id JOIN vehicle v ON v.id=b.vehicle_id
+            WHERE v.owner_id=%s AND l.kind IN ('received','fee_received','refunded')
+            AND date_trunc('month',l.at_time AT TIME ZONE 'Asia/Phnom_Penh')=
+                date_trunc('month',now() AT TIME ZONE 'Asia/Phnom_Penh')""",(i,)).fetchone()['cash']
+    if 'admin' in u['roles']:
+        data['admin']=c.execute("""SELECT (SELECT count(*) FROM account) AS users,
+            (SELECT count(*) FROM vehicle) AS vehicles,(SELECT count(*) FROM booking) AS bookings,
+            (SELECT count(*) FROM review WHERE NOT hidden) AS reviews,
+            (SELECT count(*) FROM support_case WHERE state<>'closed') AS reports""").fetchone()
+    return data
+

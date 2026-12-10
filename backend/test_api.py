@@ -25,6 +25,14 @@ def test_flow():
     url='/api/admin/owners/'+oid
     assert client.put(url,headers=customer).status_code==403
     assert client.put(url,headers=admin).status_code==200
+    assert 'admin' not in client.get('/api/dashboard',headers=customer).json()
+    assert 'owner' not in client.get('/api/dashboard',headers=customer).json()
+    assert 'owner' in client.get('/api/dashboard',headers=owner).json()
+    assert 'admin' in client.get('/api/dashboard',headers=admin).json()
+    phone=client.get('/api/me',headers=customer).json()['phone']
+    changed=client.patch('/api/me',headers=customer,json={'name':' New name ','telegram_phone':phone}).json()
+    assert changed['display_name']=='New name' and changed['uses_telegram']
+    assert client.patch('/api/me',headers=customer,json={'name':'Bad','roles':['admin']}).status_code==422
     a=datetime.now(timezone.utc).replace(minute=0,second=0,microsecond=0)+timedelta(days=3)
     hours=[dict(weekday=d,kind=k,opens='00:00',closes='23:59') for d in range(1,8) for k in ('pickup','return')]
     for pct in (0,10):

@@ -4,6 +4,10 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+dependencies {
+    implementation("com.google.firebase:firebase-messaging:24.1.0")
+}
+
 android {
     namespace = "com.rentgo.rentgo"
     compileSdk = flutter.compileSdkVersion

@@ -910,7 +910,7 @@ Future<void> showDocument(BuildContext context, String booking, Map doc) async {
         : 'jpg';
     Future<void> save() async {
       await attempt(context, () async {
-        final path = await FilePicker.platform.saveFile(
+        final path = await FilePicker.saveFile(mimeType: doc['mime'] as String,
           dialogTitle: 'Save private document',
           fileName: 'RentGo-${doc["id"]}.$ext',
           bytes: bytes,

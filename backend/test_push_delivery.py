@@ -23,7 +23,13 @@ def test_apple_sandbox(monkeypatch):
     def post(self,url,**kw):
         sent.append((url,kw))
         return SimpleNamespace(raise_for_status=lambda:None)
-    monkeypatch.setattr(httpx.Client,'post',post)
+    class Client:
+        def __init__(self,http2,timeout):
+            assert http2 and timeout>0
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+    Client.post=post
+    monkeypatch.setattr(httpx,'Client',Client)
     monkeypatch.setattr(delivery,'apple_token',lambda window:'test')
     monkeypatch.setenv('APNS_BUNDLE_ID','example.app')
     monkeypatch.delenv('APNS_PRODUCTION',raising=False)

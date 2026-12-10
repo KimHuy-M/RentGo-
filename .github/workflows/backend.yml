@@ -2,6 +2,8 @@ name: Backend integration
 on:
   push:
     paths: ['database/**', 'backend/**', '.github/workflows/backend.yml']
+  pull_request:
+    paths: ['database/**', 'backend/**', '.github/workflows/backend.yml']
   workflow_dispatch:
 permissions:
   contents: read

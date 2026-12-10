@@ -10,12 +10,13 @@ import 'notifications.dart';
 import 'search.dart';
 
 class HomeScreen extends StatelessWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, this.load});
+  final Future<Map> Function()? load;
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('RentGo')),
     body: Loader<Map>(
-      load: () async => await api.get('dashboard') as Map,
+      load: load ?? (() async => await api.get('dashboard') as Map),
       builder: (context, d, reload) {
         Future<void> open(Widget page) async {
           await Navigator.push(

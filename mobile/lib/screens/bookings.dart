@@ -675,10 +675,10 @@ class _BookingScreenState extends State<BookingScreen> {
     final pending = minutes > 120 && !api.isAdmin;
     await _do(
       () async {
-        final out = await api.post('$_path/grace', {
-          'minutes': minutes,
-          'reason': values['reason'],
-        });
+        final out = await api.post(
+          request ? '$_path/grace-request' : '$_path/grace',
+          {'minutes': minutes, 'reason': values['reason']},
+        );
         if (out is Map && out['pending_admin'] == true && mounted) {
           toast(context, 'Sent to an Administrator for approval');
         }

@@ -174,15 +174,17 @@ class AccountScreen extends StatelessWidget {
                     'This signs you out before SMS recovery.',
                     confirm: 'Continue',
                   ) ||
-                  !context.mounted)
+                  !context.mounted) {
                 return;
+              }
               final nav = Navigator.of(context);
               if (!await attempt(context, disablePush)) return;
               await api.logout();
-              if (nav.mounted)
+              if (nav.mounted) {
                 await nav.push(
                   MaterialPageRoute<void>(builder: (_) => const RecoveryPage()),
                 );
+              }
             },
           ),
           const ExpansionTile(

@@ -78,6 +78,11 @@ class Grace(Note):
 def grace(i:UUID,x:Grace,u=Depends(user),c=Depends(db)):
     b=booking(c,i);live(b,'ST-01')
     require(b['clock']<deadline(b) and b['grace_minutes']<x.minutes<(b['dropoff']-b['pickup']).total_seconds()/60,'Invalid grace',409)
+    if u['id']==b['customer']:
+        require(x.minutes<=120,'Ask the Owner about a longer exception',409)
+        event(c,i,u['id'],'customer_grace_request',str(x.minutes)+' '+x.reason)
+        notify(c,b['owner_id'],i,f'Customer requests {x.minutes} minutes of pickup grace. Open Rentals to adjust grace if approved.')
+        return {'pending_owner':True}
     if x.minutes>120 and 'admin' not in u['roles']:
         owner(b,u);event(c,i,u['id'],'grace_request',str(x.minutes)+' '+x.reason)
         return {'pending_admin':True}
@@ -103,7 +108,7 @@ def quote(i:UUID,u=Depends(user),c=Depends(db)):
 @app.get('/api/bookings/{i}/timeline')
 def timeline(i:UUID,u=Depends(user),c=Depends(db)):
     b=booking(c,i);visible(b,u)
-    return c.execute('SELECT kind,at_time,after_data FROM booking_event WHERE booking_id=%s ORDER BY id',(i,)).fetchall()
+    return c.execute("SELECT kind,at_time,after_data,CASE WHEN kind IN ('customer_grace_request','grace_request') THEN reason END AS request_detail FROM booking_event WHERE booking_id=%s ORDER BY id",(i,)).fetchall()
 
 def inspect_file(data):
     try:

@@ -34,6 +34,11 @@ def test_lifecycle(monkeypatch):
     post(p+'/settle',owner,action='paid',evidence='Collected cash')
     p=reserve();post(p+'/cancel',customer);post(p+'/settle',owner,action='withdrawn',evidence='Both agreed')
     post(p+'/reconfirm',customer)
+    assert post(p+'/grace',customer,minutes=60,reason='Traffic delay')['pending_owner']
+    assert t.get('/api/'+p,headers=customer).json()['grace_minutes']==15
+    post(p+'/grace',customer,409,minutes=121,reason='Too long')
+    post(p+'/grace',owner,minutes=60,reason='Approved delay')
+    assert t.get('/api/'+p,headers=customer).json()['grace_minutes']==60
     post(p+'/grace',owner,minutes=150,reason='Customer requested')
     post(p+'/grace',admin,minutes=150,reason='Approved exception')
     buf=io.BytesIO();Image.new('RGB',(2,2)).save(buf,'PNG')

@@ -6,7 +6,7 @@ from typing import Literal
 from datetime import timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from uuid import UUID
-import io, secrets, warnings
+import io, logging, secrets, warnings
 from PIL import Image
 from pypdf import PdfReader
 from psycopg.types.json import Jsonb
@@ -36,22 +36,30 @@ def manage(p:UUID,x:Access,u=Depends(user),c=Depends(db)):
     access(c,p,u['id'],x.locked,x.reason)
     return {'locked':x.locked}
 
+def check_deadline(c,i):
+    """ST-06 at the pickup deadline (R01: lock if a cancellation fee is unpaid), otherwise reconfirmation reminders."""
+    b=booking(c,i)
+    if b['clock']>=deadline(b):
+        if b['status']=='ST-02':
+            require(c.execute("UPDATE cancellation SET state='expired' WHERE booking_id=%s AND state='pending'",(i,)).rowcount,'Missing pending fee',409)
+            access(c,b['customer'],None,True,'Unpaid cancellation '+str(i))
+        transition(c,b,{'id':None},'ST-06','Pickup deadline expired')
+    elif b['status']=='ST-01':
+        for kind,minutes,p in [('Please reconfirm pickup',120,b['customer']),('Reconfirmation missed',30,b['owner_id'])]:
+            if b['clock']<b['pickup']-timedelta(minutes=minutes):continue
+            if c.execute("SELECT 1 FROM reminder WHERE booking_id=%s AND pickup=%s AND kind='confirmed'",(i,b['pickup'])).fetchone():continue
+            if c.execute('INSERT INTO reminder VALUES(%s,%s,%s) ON CONFLICT DO NOTHING',(i,kind,b['pickup'])).rowcount:
+                notify(c,p,i,kind);event(c,i,None,kind,None)
 def tick(c):
     rows=c.execute("""SELECT id FROM booking WHERE status IN ('ST-01','ST-02')
         AND pickup<=now()+interval '2 hours' ORDER BY id FOR UPDATE SKIP LOCKED""").fetchall()
     for row in rows:
-        i=row['id'];b=booking(c,i)
-        if b['clock']>=deadline(b):
-            if b['status']=='ST-02':
-                require(c.execute("UPDATE cancellation SET state='expired' WHERE booking_id=%s AND state='pending'",(i,)).rowcount,'Missing pending fee',409)
-                access(c,b['customer'],None,True,'Unpaid cancellation '+str(i))
-            transition(c,b,{'id':None},'ST-06','Pickup deadline expired')
-        elif b['status']=='ST-01':
-            for kind,minutes,p in [('Please reconfirm pickup',120,b['customer']),('Reconfirmation missed',30,b['owner_id'])]:
-                if b['clock']<b['pickup']-timedelta(minutes=minutes):continue
-                if c.execute("SELECT 1 FROM reminder WHERE booking_id=%s AND pickup=%s AND kind='confirmed'",(i,b['pickup'])).fetchone():continue
-                if c.execute('INSERT INTO reminder VALUES(%s,%s,%s) ON CONFLICT DO NOTHING',(i,kind,b['pickup'])).rowcount:
-                    notify(c,p,i,kind);event(c,i,None,kind,None)
+        # A savepoint per booking: one inconsistent booking is logged and skipped instead of blocking the rest.
+        try:
+            with c.transaction():
+                check_deadline(c,row['id'])
+        except Exception:
+            logging.getLogger('rentgo.worker').exception('Deadline check failed for booking %s',row['id'])
     c.execute('DELETE FROM recovery WHERE expires<=now()')
     c.execute('DELETE FROM session_token WHERE expires<=now()')
     c.execute('DELETE FROM throttle WHERE started<now()-interval \'1 day\'')
@@ -81,8 +89,17 @@ def grace(i:UUID,x:Grace,u=Depends(user),c=Depends(db)):
     return transition(c,b,u,b['status'],'Grace updated',x.reason)
 @app.get('/api/bookings/{i}/cancellation-quote')
 def quote(i:UUID,u=Depends(user),c=Depends(db)):
-    b=booking(c,i);visible(b,u)
-    return {'fee':str((b['total']*b['fee_percent']/100).quantize(Decimal('.01'),rounding=ROUND_HALF_UP)),'eligible':b['status']=='ST-01' and b['clock']<deadline(b)}
+    b = booking(c,i)
+    visible(b,u)
+
+    return {
+        'fee': str(
+            (b['total'] * b['fee_percent'] / 100)
+            .quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
+        ),
+        # P01 Option B: requests are allowed until the effective pickup deadline, even inside 24 hours.
+        'eligible': b['status'] == 'ST-01' and b['clock'] < deadline(b)
+    }
 @app.get('/api/bookings/{i}/timeline')
 def timeline(i:UUID,u=Depends(user),c=Depends(db)):
     b=booking(c,i);visible(b,u)
@@ -191,15 +208,26 @@ def change(i:UUID,x:Change,u=Depends(user),c=Depends(db)):
     else:require(b['clock']<deadline(b) and x.pickup>b['clock'],'Pickup expired',409)
     require(c.execute("SELECT 1 FROM document WHERE id=%s AND booking_id=%s AND kind='consent' AND deleted_at IS NULL",(x.evidence,i)).fetchone(),'Attach consent evidence',409)
     list(c.execute('SELECT id FROM vehicle WHERE id IN (%s,%s) ORDER BY id FOR UPDATE',(b['vehicle_id'],x.vehicle)))
-    v=c.execute("SELECT rate FROM vehicle WHERE id=%s AND owner_id=%s AND listing='published' AND operational='available'",(x.vehicle,u['id'])).fetchone()
+    v = c.execute("""
+    SELECT v.rate, f.percent
+    FROM vehicle v
+    JOIN fee_policy f ON f.vehicle_id = v.id
+    WHERE v.id = %s
+      AND v.owner_id = %s
+      AND v.listing = 'published'
+      AND v.operational = 'available'
+      AND f.state = 'approved'
+""", (x.vehicle, u['id'])).fetchone()
     require(v,'Vehicle unavailable',409)
     for kind,t in [('pickup',x.pickup),('return',x.dropoff)]:
         if active and kind=='pickup':continue
         require(c.execute("""SELECT 1 FROM hours WHERE vehicle_id=%s AND kind=%s AND weekday=extract(isodow FROM (%s AT TIME ZONE 'Asia/Phnom_Penh')) AND (%s AT TIME ZONE 'Asia/Phnom_Penh')::time BETWEEN opens AND closes""",(x.vehicle,kind,t,t)).fetchone(),'Outside hours',409)
     require(not c.execute("""SELECT 1 FROM closure WHERE vehicle_id=%s AND period && daterange((%s AT TIME ZONE 'Asia/Phnom_Penh')::date,(%s AT TIME ZONE 'Asia/Phnom_Penh')::date,'[]')""",(x.vehicle,b['dropoff'] if active else x.pickup,x.dropoff)).fetchone(),'Vehicle closure',409)
-    rate=b['rate'] if x.vehicle==b['vehicle_id'] else v['rate']
-    row=c.execute("""UPDATE booking SET vehicle_id=%s,pickup=%s,dropoff=%s,rate=%s,long_rental_consent=%s,
-        grace_minutes=CASE WHEN pickup=%s THEN grace_minutes ELSE 15 END,grace_admin=CASE WHEN pickup=%s THEN grace_admin END WHERE id=%s RETURNING total""",(x.vehicle,x.pickup,x.dropoff,rate,str(x.evidence),x.pickup,x.pickup,i)).fetchone()
+    same=x.vehicle==b['vehicle_id']
+    rate=b['rate'] if same else v['rate']
+    percent=b['fee_percent'] if same else v['percent']
+    row=c.execute("""UPDATE booking SET vehicle_id=%s,pickup=%s,dropoff=%s,rate=%s,fee_percent=%s,long_rental_consent=%s,
+        grace_minutes=CASE WHEN pickup=%s THEN grace_minutes ELSE 15 END,grace_admin=CASE WHEN pickup=%s THEN grace_admin END WHERE id=%s RETURNING total""",(x.vehicle,x.pickup,x.dropoff,rate,percent,str(x.evidence),x.pickup,x.pickup,i)).fetchone()
     transition(c,b,u,b['status'],'Rental changed',x.channel+' '+str(x.evidence)+' '+x.reason)
     return row
 class Review(Body):
@@ -238,6 +266,9 @@ def resolve(case_id:int,x:Resolution,u=Depends(user),c=Depends(db)):
         c.execute('UPDATE review SET hidden=%s WHERE booking_id=%s',(x.hide_review,r['booking_id']))
     c.execute('INSERT INTO case_note(case_id,actor,channel,notes) VALUES(%s,%s,%s,%s)',(case_id,u['id'],x.channel,x.reason))
     c.execute('UPDATE support_case SET handler=%s,state=%s,outcome=%s WHERE id=%s',(u['id'],'closed' if x.close else 'open',x.reason,case_id))
+    if x.close and r['booking_id']:
+        # P06: identity files stay at least 90 days after a dispute closes.
+        c.execute("UPDATE document SET delete_after=greatest(delete_after,now()+interval '90 days') WHERE booking_id=%s AND delete_after IS NOT NULL AND deleted_at IS NULL",(r['booking_id'],))
     notify(c,r['reporter'],r['booking_id'],'Report updated')
     return {'closed':x.close}
 

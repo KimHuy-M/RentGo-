@@ -26,7 +26,7 @@ def test_lifecycle(monkeypatch):
         post('admin/vehicles/'+v+'/approve',admin)
         return v
     v,w=vehicle(10),vehicle(12)
-    a=datetime.now(timezone.utc).replace(minute=0,second=0,microsecond=0)+timedelta(hours=5)
+    a=datetime.now(timezone.utc).replace(minute=0,second=0,microsecond=0)+timedelta(hours=2)
     data=dict(vehicle=v,pickup=a.isoformat(),dropoff=(a+timedelta(days=2)).isoformat())
     def reserve():return 'bookings/'+post('bookings',customer,201,**data)['id']
     p=reserve()
@@ -65,7 +65,7 @@ def test_lifecycle(monkeypatch):
     assert t.get('/api/vehicles/'+w+'/reviews').json()==[]
     data=dict(vehicle=v,pickup=a.isoformat(),dropoff=(a+timedelta(days=2)).isoformat())
     p=reserve();post(p+'/cancel',customer)
-    sql("UPDATE booking SET pickup=pickup-interval '8 hours',dropoff=dropoff-interval '8 hours' WHERE id=%s",p.split('/')[1])
+    sql("UPDATE booking SET pickup=pickup-interval '3 days',dropoff=dropoff-interval '3 days' WHERE id=%s",p.split('/')[1])
     from backend.app import db
     from contextlib import contextmanager
     with contextmanager(db)() as c:operations.tick(c)

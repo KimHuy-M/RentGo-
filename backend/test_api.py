@@ -44,5 +44,11 @@ def test_flow():
             post(path+'/settle',customer,403,action='waived',evidence='test')
             post(path+'/settle',owner,action='waived',evidence='Owner waiver')
         post('bookings',other,201,**data)
+    # P01 Option B: a request inside 24 hours of pickup is still allowed.
+    near_pickup = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0) + timedelta(hours=12)
+    data = dict(vehicle=v, pickup=near_pickup.isoformat(), dropoff=(near_pickup + timedelta(days=1)).isoformat())
+    path = 'bookings/' + post('bookings', customer, 201, **data)['id']
+    assert client.get('/api/' + path + '/cancellation-quote', headers=customer).json()['eligible'] is True
+    assert post(path + '/cancel', customer)['status'] == 'ST-02'
     post('auth/logout',customer)
     assert client.get('/api/me',headers=customer).status_code==401

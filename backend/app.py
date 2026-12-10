@@ -8,11 +8,15 @@ from psycopg.rows import dict_row
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError,InvalidHashError
 from fastapi import FastAPI,Depends,HTTPException,Response
+from fastapi.encoders import ENCODERS_BY_TYPE
 from fastapi.security import HTTPBearer
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel,Field,ConfigDict,AwareDatetime,SecretStr
 
+# Money and percentages are NUMERIC in PostgreSQL. FastAPI would turn them into JSON floats (12.0);
+# send exact decimal strings ("12.00") instead so clients never do floating-point arithmetic on Cash.
+ENCODERS_BY_TYPE[Decimal]=str
 app=FastAPI(title="RentGo development API",version="0.1")
 auth=HTTPBearer()
 hasher=PasswordHasher()
@@ -26,7 +30,9 @@ def db():
         yield c
 @app.exception_handler(RequestValidationError)
 async def invalid(request,exc):
-    return JSONResponse({'detail':'Invalid request fields'},422)
+    # Name the fields (never echo the submitted values, which may include passwords).
+    fields=sorted({str(e['loc'][-1]) for e in exc.errors() if e.get('loc')})
+    return JSONResponse({'detail':'Invalid request fields'+(': '+', '.join(fields) if fields else '')},422)
 @app.exception_handler(psycopg.Error)
 async def conflict(request,exc):
     if exc.sqlstate and exc.sqlstate[:2] in ('23','P0','40'):
@@ -39,16 +45,18 @@ class Credentials(Body):
     password:SecretStr=Field(min_length=12,max_length=128)
 class Signup(Credentials):
     name:str=Field(min_length=1,max_length=100)
+    uses_telegram:bool=False
+    telegram_phone:str|None=Field(default=None,pattern=r'^\+[1-9][0-9]{7,14}$')
 def roles(c,i):
     return [r['role'] for r in c.execute('SELECT role FROM membership WHERE person=%s',(i,))]
 def user(token=Depends(auth),c=Depends(db)):
-    row=c.execute('SELECT id,display_name,phone FROM account JOIN session_token ON person=id WHERE digest=%s AND expires>now() AND NOT locked FOR SHARE OF account',(digest(token.credentials),)).fetchone()
+    row=c.execute('SELECT id,display_name,phone,uses_telegram,telegram_phone FROM account JOIN session_token ON person=id WHERE digest=%s AND expires>now() AND NOT locked FOR SHARE OF account',(digest(token.credentials),)).fetchone()
     require(row,'Sign in again',401)
     return dict(row,roles=roles(c,row['id']))
 @app.post('/api/auth/register',status_code=201)
 def register(x:Signup,c=Depends(db)):
     require(x.name.strip(),'Name required',422)
-    i=c.execute('INSERT INTO account(phone,password_hash,display_name) VALUES(%s,%s,%s) RETURNING id',(x.phone,hasher.hash(x.password.get_secret_value()),x.name.strip())).fetchone()['id']
+    i=c.execute('INSERT INTO account(phone,password_hash,display_name,uses_telegram,telegram_phone) VALUES(%s,%s,%s,%s,%s) RETURNING id',(x.phone,hasher.hash(x.password.get_secret_value()),x.name.strip(),x.uses_telegram,x.telegram_phone)).fetchone()['id']
     c.execute("INSERT INTO membership(person,role) VALUES(%s,'customer')",(i,))
     return {'id':i}
 @app.post('/api/auth/login')
@@ -96,13 +104,22 @@ def submit(x:Listing,u=Depends(user),c=Depends(db)):
     return {'id':v}
 @app.get('/api/vehicles')
 def listings(u=Depends(user),c=Depends(db)):
-    return c.execute("SELECT v.*,f.percent FROM vehicle v JOIN fee_policy f ON f.vehicle_id=v.id WHERE (v.listing='published' AND v.operational='available' AND f.state='approved') OR v.owner_id=%s OR %s",(u['id'],'admin' in u['roles'])).fetchall()
+    # One row per vehicle: the approved percentage, plus any revision waiting for Admin review.
+    return c.execute("""SELECT v.*,
+            (SELECT percent FROM fee_policy WHERE vehicle_id=v.id AND state='approved') AS percent,
+            (SELECT percent FROM fee_policy WHERE vehicle_id=v.id AND state='pending') AS pending_percent
+        FROM vehicle v
+        WHERE (v.listing='published' AND v.operational='available' AND EXISTS(SELECT FROM fee_policy WHERE vehicle_id=v.id AND state='approved'))
+           OR v.owner_id=%s OR %s
+        ORDER BY v.created_at DESC""",(u['id'],'admin' in u['roles'])).fetchall()
 @app.post('/api/admin/vehicles/{v}/approve')
 def approve(v:UUID,u=Depends(user),c=Depends(db)):
     require('admin' in u['roles'])
-    require(c.execute("UPDATE vehicle SET listing='published' WHERE id=%s AND listing='pending' AND owner_id<>%s",(v,u['id'])).rowcount,'Cannot approve',409)
+    row=c.execute("UPDATE vehicle SET listing='published' WHERE id=%s AND listing='pending' AND owner_id<>%s RETURNING owner_id",(v,u['id'])).fetchone()
+    require(row,'Cannot approve',409)
     require(c.execute("UPDATE fee_policy SET state='approved',reviewer=%s,reviewed_at=now() WHERE vehicle_id=%s AND state='pending'",(u['id'],v)).rowcount==1,'Missing policy',409)
     c.execute("INSERT INTO listing_review(vehicle_id,admin_id,decision) VALUES(%s,%s,'approved')",(v,u['id']))
+    c.execute('INSERT INTO notification(recipient,body,link) VALUES(%s,%s,%s)',(row['owner_id'],'Listing published','/vehicles/'+str(v)))
     return {'listing':'published'}
 class Reservation(Body):
     vehicle:UUID
@@ -113,16 +130,24 @@ def reserve(x:Reservation,u=Depends(user),c=Depends(db)):
     return c.execute('SELECT reserve(%s,%s,%s,%s) AS id',(u['id'],x.vehicle,x.pickup,x.dropoff)).fetchone()
 @app.get('/api/bookings')
 def bookings(u=Depends(user),c=Depends(db)):
-    return c.execute('SELECT b.*,r.net_due FROM booking b JOIN vehicle v ON v.id=b.vehicle_id LEFT JOIN rental_balance r ON r.id=b.id WHERE b.customer=%s OR v.owner_id=%s OR %s ORDER BY b.created_at DESC',(u['id'],u['id'],'admin' in u['roles'])).fetchall()
+    return c.execute('SELECT b.*,r.net_due,v.name AS vehicle_name,v.category,v.owner_id FROM booking b JOIN vehicle v ON v.id=b.vehicle_id LEFT JOIN rental_balance r ON r.id=b.id WHERE b.customer=%s OR v.owner_id=%s OR %s ORDER BY b.created_at DESC',(u['id'],u['id'],'admin' in u['roles'])).fetchall()
 def booking(c,i):
     b=c.execute('SELECT b.*,v.owner_id,statement_timestamp() AS clock FROM booking b JOIN vehicle v ON v.id=b.vehicle_id WHERE b.id=%s FOR UPDATE OF b',(i,)).fetchone()
     require(b,'Unknown booking',404)
     return b
+# Same wording as the app's status chips (mobile/lib/format.dart).
+STATUS_LABELS={'ST-01':'Cash Reservation Approved','ST-02':'Pending Cancellation','ST-03':'Active',
+               'ST-04':'Completed','ST-05':'Cancelled','ST-06':'No-show'}
 def transition(c,b,u,status,kind,reason=None):
     c.execute('UPDATE booking SET status=%s WHERE id=%s',(status,b['id']))
+    if status in ('ST-04','ST-05','ST-06'):
+        # P06: identity files of a finished booking are deleted 90 days later unless a dispute holds them.
+        c.execute("UPDATE document SET delete_after=now()+interval '90 days' WHERE booking_id=%s AND deleted_at IS NULL",(b['id'],))
     c.execute('INSERT INTO booking_event(booking_id,actor,kind,reason) VALUES(%s,%s,%s,%s)',(b['id'],u['id'],kind,reason))
+    title=kind[:1].upper()+kind[1:]  # e.g. 'pickup' -> 'Pickup'
+    body=title if status==b['status'] else f"{title}: {STATUS_LABELS[status]}"
     for recipient in {b['customer'],b['owner_id']}:
-        c.execute('INSERT INTO notification(recipient,body,link) VALUES(%s,%s,%s)',(recipient,kind+' '+status,'/bookings/'+str(b['id'])))
+        c.execute('INSERT INTO notification(recipient,body,link) VALUES(%s,%s,%s)',(recipient,body,'/bookings/'+str(b['id'])))
     return {'status':status}
 @app.post('/api/bookings/{i}/cancel')
 def cancel(i:UUID,u=Depends(user),c=Depends(db)):
@@ -148,4 +173,4 @@ def settle(i:UUID,x:Settlement,u=Depends(user),c=Depends(db)):
 def inbox(u=Depends(user),c=Depends(db)):
     return c.execute('SELECT * FROM notification WHERE recipient=%s ORDER BY id DESC',(u['id'],)).fetchall()
 
-from backend import operations
+from backend import operations, catalog

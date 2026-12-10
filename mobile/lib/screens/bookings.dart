@@ -146,8 +146,9 @@ class _BookingScreenState extends State<BookingScreen> {
   }
 
   Future<void> _do(Future<void> Function() action, String done) async {
-    if (await attempt(context, action, done: done))
+    if (await attempt(context, action, done: done)) {
       _loader.currentState?.reload();
+    }
   }
 
   @override
@@ -284,7 +285,12 @@ class _BookingScreenState extends State<BookingScreen> {
                     ListTile(
                       dense: true,
                       title: Text(e['kind'].toString()),
-                      subtitle: Text([dateTime(e['at_time']), if(e['request_detail']!=null) e['request_detail']].join(' - ')),
+                      subtitle: Text(
+                        [
+                          dateTime(e['at_time']),
+                          if (e['request_detail'] != null) e['request_detail'],
+                        ].join(' - '),
+                      ),
                     ),
                 ],
               ),
@@ -331,8 +337,9 @@ class _BookingScreenState extends State<BookingScreen> {
                   context,
                   widget.id,
                   ownerCorrection: owner,
-                ))
+                )) {
                   _loader.currentState?.reload();
+                }
               },
               icon: const Icon(Icons.upload_file),
               label: const Text('Add'),
@@ -399,25 +406,29 @@ class _BookingScreenState extends State<BookingScreen> {
     }
 
     if (customer && status == 'ST-01') {
-      if (b['reconfirmed'] != true)
+      if (b['reconfirmed'] != true) {
         add(
           'Reconfirm pickup',
           Icons.check_circle,
           () => _do(() => api.post('$_path/reconfirm'), 'Pickup reconfirmed'),
           primary: true,
         );
-      if (b['grace_minutes'] < 120)
+      }
+      if (b['grace_minutes'] < 120) {
         add(
           'Request pickup grace',
           Icons.timer,
           () => _grace(b, request: true),
         );
+      }
       add('Request cancellation', Icons.cancel, () => _cancel());
     }
-    if (customer && status == 'ST-04' && b['review'] == null)
+    if (customer && status == 'ST-04' && b['review'] == null) {
       add('Write a review', Icons.star, () => _review(), primary: true);
-    if (owner && status == 'ST-02')
+    }
+    if (owner && status == 'ST-02') {
       add('Resolve cancellation', Icons.rule, () => _settle(b), primary: true);
+    }
     if (owner && status == 'ST-01') {
       add(
         'Pickup: verify ID, Cash and hand over',
@@ -467,8 +478,9 @@ class _BookingScreenState extends State<BookingScreen> {
         );
       });
     }
-    if (api.isAdmin && !owner && status == 'ST-01')
+    if (api.isAdmin && !owner && status == 'ST-01') {
       add('Approve grace above 120 min', Icons.timer, () => _grace(b));
+    }
     if (owner && status == 'ST-03') {
       add(
         'Return: inspect and complete',
@@ -478,14 +490,16 @@ class _BookingScreenState extends State<BookingScreen> {
       );
       add('Extend rental', Icons.more_time, () => _change(b));
     }
-    if (owner && (status == 'ST-03' || status == 'ST-04'))
+    if (owner && (status == 'ST-03' || status == 'ST-04')) {
       add('Record Cash', Icons.payments, () => _cash(b));
-    if (customer || owner)
+    }
+    if (customer || owner) {
       add(
         'Report an issue to Admin',
         Icons.flag,
         () => _report(owner && b['review'] != null),
       );
+    }
     if (buttons.isEmpty) return const SizedBox.shrink();
     return Section(
       title: 'Actions',
@@ -501,8 +515,9 @@ class _BookingScreenState extends State<BookingScreen> {
         .get('$_path/cancellation-quote')
         .catchError((_) => null);
     if (!mounted || quote == null) return;
-    if (quote['eligible'] != true)
+    if (quote['eligible'] != true) {
       return toast(context, 'Cancellation is no longer available', error: true);
+    }
     final free = isZero(quote['fee']);
     final ok = await confirmDialog(
       context,
@@ -514,11 +529,12 @@ class _BookingScreenState extends State<BookingScreen> {
                 'the booking becomes a No-show and your account is locked until an Administrator reviews it.',
       confirm: free ? 'Cancel booking' : 'Request cancellation',
     );
-    if (ok)
+    if (ok) {
       await _do(
         () => api.post('$_path/cancel'),
         free ? 'Booking cancelled' : 'Cancellation requested',
       );
+    }
   }
 
   Future<void> _review() async {
@@ -572,7 +588,7 @@ class _BookingScreenState extends State<BookingScreen> {
         ),
       ),
     );
-    if (ok == true)
+    if (ok == true) {
       await _do(
         () => api.post('$_path/review', {
           'stars': stars,
@@ -580,6 +596,7 @@ class _BookingScreenState extends State<BookingScreen> {
         }),
         'Review published',
       );
+    }
   }
 
   Future<void> _settle(Map b) async {
@@ -622,7 +639,7 @@ class _BookingScreenState extends State<BookingScreen> {
         ),
       ],
     );
-    if (values != null)
+    if (values != null) {
       await _do(
         () => api.post('$_path/settle', {
           'action': action,
@@ -630,6 +647,7 @@ class _BookingScreenState extends State<BookingScreen> {
         }),
         'Cancellation updated',
       );
+    }
   }
 
   Future<void> _grace(Map b, {bool request = false}) async {
@@ -644,7 +662,7 @@ class _BookingScreenState extends State<BookingScreen> {
         reasonField('Customer request / reason'),
       ],
     );
-    if (values == null) return;
+    if (values == null || !mounted) return;
     final minutes = int.tryParse(values['minutes']!.split('.').first) ?? 0;
     if (request && minutes > 120) {
       toast(
@@ -661,8 +679,9 @@ class _BookingScreenState extends State<BookingScreen> {
           'minutes': minutes,
           'reason': values['reason'],
         });
-        if (out is Map && out['pending_admin'] == true && mounted)
+        if (out is Map && out['pending_admin'] == true && mounted) {
           toast(context, 'Sent to an Administrator for approval');
+        }
       },
       request
           ? 'Request sent. Your deadline stays unchanged until approval.'
@@ -734,7 +753,7 @@ class _BookingScreenState extends State<BookingScreen> {
         ),
       ),
     );
-    if (ok == true)
+    if (ok == true) {
       await _do(
         () => api.post('$_path/reports', {
           'kind': kind,
@@ -742,6 +761,7 @@ class _BookingScreenState extends State<BookingScreen> {
         }),
         'Report sent. An Administrator will contact you.',
       );
+    }
   }
 
   Future<void> _cash(Map b) async {
@@ -881,8 +901,9 @@ Future<bool> uploadDocument(
     bytes = await picked.readAsBytes();
   }
   if (bytes.length > 10 * 1024 * 1024) {
-    if (context.mounted)
+    if (context.mounted) {
       toast(context, 'File is larger than 10 MB', error: true);
+    }
     return false;
   }
   if (!context.mounted) return false;
@@ -910,13 +931,15 @@ Future<void> showDocument(BuildContext context, String booking, Map doc) async {
         : 'jpg';
     Future<void> save() async {
       await attempt(context, () async {
-        final path = await FilePicker.saveFile(mimeType: doc['mime'] as String,
+        final path = await FilePicker.saveFile(
+          mimeType: doc['mime'] as String,
           dialogTitle: 'Save private document',
           fileName: 'RentGo-${doc["id"]}.$ext',
           bytes: bytes,
         );
-        if (path != null && context.mounted)
+        if (path != null && context.mounted) {
           toast(context, 'Document saved. Keep this copy private.');
+        }
       });
     }
 
@@ -1308,12 +1331,13 @@ class _ChangeScreenState extends State<ChangeScreen> {
         isEmpty: (_) => false,
         builder: (context, data, _) {
           final vehicles = (data['vehicles'] as List).cast<Map>();
-          if (!vehicles.any((v) => v['id'] == _vehicle))
+          if (!vehicles.any((v) => v['id'] == _vehicle)) {
             vehicles.insert(0, {
               'id': _vehicle,
               'name': b['vehicle_name'],
               'rate': b['rate'],
             });
+          }
           return ListView(
             padding: const EdgeInsets.only(bottom: 24),
             children: [
@@ -1425,14 +1449,16 @@ class _ChangeScreenState extends State<ChangeScreen> {
                                     'reason': _reason.text.trim(),
                                   },
                                 );
-                                if (context.mounted)
+                                if (context.mounted) {
                                   toast(
                                     context,
                                     'Saved. New total ${usd(out['total'])}',
                                   );
+                                }
                               });
-                              if (ok && context.mounted)
+                              if (ok && context.mounted) {
                                 Navigator.pop(context, true);
+                              }
                             },
                       child: const Text('Save change'),
                     ),

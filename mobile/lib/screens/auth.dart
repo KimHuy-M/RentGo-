@@ -262,8 +262,9 @@ class _RecoveryState extends State<RecoveryPage> {
     setState(() => busy = true);
     final ok = await attempt(context, () async {
       if (step == 0) await api.post('auth/recover', {'phone': phone});
-      if (step == 2)
+      if (step == 2) {
         await api.post('auth/reset', {'code': code, 'password': password});
+      }
     });
     if (!mounted) return;
     setState(() => busy = false);

@@ -5,15 +5,23 @@ import 'package:material_ui/material_ui.dart';
 const cambodiaOffset = Duration(hours: 7);
 
 /// Converts an API timestamp to Cambodia wall-clock time.
-DateTime toLocal(dynamic iso) => DateTime.parse(iso as String).toUtc().add(cambodiaOffset);
+DateTime toLocal(dynamic iso) =>
+    DateTime.parse(iso as String).toUtc().add(cambodiaOffset);
 
 /// Converts a Cambodia wall-clock date and time to a UTC instant for the API.
-DateTime fromCambodia(DateTime day, int minutes) =>
-    DateTime.utc(day.year, day.month, day.day).add(Duration(minutes: minutes)).subtract(cambodiaOffset);
+DateTime fromCambodia(DateTime day, int minutes) => DateTime.utc(
+  day.year,
+  day.month,
+  day.day,
+).add(Duration(minutes: minutes)).subtract(cambodiaOffset);
 
-String dateTime(dynamic iso) => iso == null ? '—' : DateFormat('EEE d MMM yyyy, HH:mm').format(toLocal(iso));
-String shortDate(dynamic iso) => iso == null ? '—' : DateFormat('d MMM, HH:mm').format(toLocal(iso));
-String hhmm(int minutes) => '${(minutes ~/ 60).toString().padLeft(2, '0')}:${(minutes % 60).toString().padLeft(2, '0')}';
+String dateTime(dynamic iso) => iso == null
+    ? '—'
+    : DateFormat('EEE d MMM yyyy, HH:mm').format(toLocal(iso));
+String shortDate(dynamic iso) =>
+    iso == null ? '—' : DateFormat('d MMM, HH:mm').format(toLocal(iso));
+String hhmm(int minutes) =>
+    '${(minutes ~/ 60).toString().padLeft(2, '0')}:${(minutes % 60).toString().padLeft(2, '0')}';
 
 /// Money values arrive as decimal strings or numbers; never use floating point for totals.
 String usd(dynamic value) {
@@ -22,7 +30,9 @@ String usd(dynamic value) {
   final negative = text.startsWith('-');
   final digits = negative ? text.substring(1) : text;
   final parts = digits.split('.');
-  final cents = (parts.length > 1 ? parts[1] : '').padRight(2, '0').substring(0, 2);
+  final cents = (parts.length > 1 ? parts[1] : '')
+      .padRight(2, '0')
+      .substring(0, 2);
   return '${negative ? '-' : ''}\$${parts[0]}.$cents';
 }
 
@@ -34,8 +44,10 @@ String pct(dynamic value) {
   return '$text%';
 }
 
-bool isNegative(dynamic value) => value != null && value.toString().startsWith('-');
-bool isZero(dynamic value) => value == null || RegExp(r'^-?0*(\.0*)?$').hasMatch(value.toString());
+bool isNegative(dynamic value) =>
+    value != null && value.toString().startsWith('-');
+bool isZero(dynamic value) =>
+    value == null || RegExp(r'^-?0*(\.0*)?$').hasMatch(value.toString());
 
 const statusLabels = {
   'ST-01': 'Cash Reservation Approved',
@@ -47,19 +59,20 @@ const statusLabels = {
 };
 
 Color statusColor(String status, ColorScheme scheme) => switch (status) {
-      'ST-01' => scheme.primary,
-      'ST-02' => Colors.orange.shade800,
-      'ST-03' => Colors.green.shade700,
-      'ST-04' => scheme.outline,
-      _ => scheme.error,
-    };
+  'ST-01' => scheme.primary,
+  'ST-02' => Colors.orange.shade800,
+  'ST-03' => Colors.green.shade700,
+  'ST-04' => scheme.outline,
+  _ => scheme.error,
+};
 
 IconData categoryIcon(String? category) => switch (category) {
-      'car' => Icons.directions_car,
-      'motorcycle' => Icons.two_wheeler,
-      _ => Icons.pedal_bike,
-    };
+  'car' => Icons.directions_car,
+  'motorcycle' => Icons.two_wheeler,
+  _ => Icons.pedal_bike,
+};
 
-String capitalize(String s) => s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
+String capitalize(String s) =>
+    s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
 
 const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];

@@ -1,3 +1,6 @@
+import 'dart:typed_data';
+
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -147,6 +150,8 @@ class _AddVehicleScreenState extends State<AddVehicleScreen> {
   final _form = GlobalKey<FormState>();
   final _name = TextEditingController();
   final _location = TextEditingController(text: 'Phnom Penh');
+  final _registration = TextEditingController();
+  final _description = TextEditingController();
   final _rate = TextEditingController();
   final _percent = TextEditingController(text: '0');
   final _hours = WeeklyHours();
@@ -160,6 +165,8 @@ class _AddVehicleScreenState extends State<AddVehicleScreen> {
           'name': _name.text.trim(),
           'category': _category,
           'location': _location.text.trim(),
+          if (_registration.text.trim().isNotEmpty) 'registration': _registration.text.trim(),
+          if (_description.text.trim().isNotEmpty) 'description': _description.text.trim(),
           'rate': _rate.text.trim(),
           'percent': _percent.text.trim(),
           'hours': _hours.toApi(),
@@ -196,6 +203,19 @@ class _AddVehicleScreenState extends State<AddVehicleScreen> {
             controller: _location,
             decoration: const InputDecoration(labelText: 'Pickup location'),
             validator: (v) => (v ?? '').trim().isEmpty ? 'Required' : null,
+          ),
+          const SizedBox(height: 12),
+          TextFormField(
+            controller: _registration,
+            maxLength: 40,
+            decoration: const InputDecoration(labelText: 'Registration (optional, where applicable)'),
+          ),
+          const SizedBox(height: 12),
+          TextFormField(
+            controller: _description,
+            maxLength: 2000,
+            maxLines: 3,
+            decoration: const InputDecoration(labelText: 'Description (optional)'),
           ),
           const SizedBox(height: 12),
           TextFormField(
@@ -243,6 +263,61 @@ class _OwnerVehicleScreenState extends State<OwnerVehicleScreen> {
     if (await attempt(context, action, done: done)) _loader.currentState?.reload();
   }
 
+  Future<void> _addPhoto() async {
+    final source = await showDialog<ImageSource>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Add vehicle photo'),
+        content: const Text('Use a clear JPG or PNG photo. Catalogue photos are visible to signed-in RentGo users.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          OutlinedButton.icon(onPressed: () => Navigator.pop(context, ImageSource.gallery), icon: const Icon(Icons.photo_library), label: const Text('Gallery')),
+          FilledButton.icon(onPressed: () => Navigator.pop(context, ImageSource.camera), icon: const Icon(Icons.photo_camera), label: const Text('Camera')),
+        ],
+      ),
+    );
+    if (source == null || !mounted) return;
+    final XFile? picked = await ImagePicker().pickImage(source: source, imageQuality: 90, maxWidth: 2400);
+    if (picked == null) return;
+    final Uint8List bytes = await picked.readAsBytes();
+    if (!mounted) return;
+    if (bytes.length > 10 * 1024 * 1024) {
+      toast(context, 'Photo is larger than 10 MB', error: true);
+      return;
+    }
+    final name = picked.name.toLowerCase().endsWith('.png') ? picked.name : '${picked.name.split('.').first}.jpg';
+    await _do(() async => api.uploadVehiclePhoto(widget.id, bytes: bytes, filename: name), 'Vehicle photo uploaded');
+  }
+
+  Future<void> _editRequirements(List<Map> existing) async {
+    String join(bool required) => existing
+        .where((item) => item['required'] == required)
+        .map((item) => item['kind'].toString())
+        .join('\n');
+    final values = await askFields(context, title: 'Extra document requirements', intro: 'NID or Passport is always required. Cars also require a driving license.', fields: [
+      FieldSpec('required', 'Required documents', initial: join(true), required: false, lines: 3, helper: 'One per line or separated by commas'),
+      FieldSpec('optional', 'Optional documents', initial: join(false), required: false, lines: 3, helper: 'One per line or separated by commas'),
+    ]);
+    if (values == null || !mounted) return;
+    List<String> names(String value) => value
+        .split(RegExp(r'[\n,]'))
+        .map((name) => name.trim())
+        .where((name) => name.isNotEmpty)
+        .toList();
+    final required = names(values['required'] ?? '');
+    final optional = names(values['optional'] ?? '');
+    if (required.any((name) => name.length > 64) || optional.any((name) => name.length > 64)) {
+      toast(context, 'Document names must be 64 characters or fewer', error: true);
+      return;
+    }
+    final seen = <String>{};
+    final documents = <Map<String, dynamic>>[];
+    for (final item in [...required.map((name) => (name, true)), ...optional.map((name) => (name, false))]) {
+      if (seen.add(item.$1.toLowerCase())) documents.add({'kind': item.$1, 'required': item.$2});
+    }
+    await _do(() => api.put('$_path/requirements', {'documents': documents}), 'Document requirements saved');
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -258,6 +333,8 @@ class _OwnerVehicleScreenState extends State<OwnerVehicleScreen> {
           final fees = (v['fee_history'] as List? ?? []).cast<Map>();
           final pendingFee = fees.where((f) => f['state'] == 'pending').firstOrNull;
           final closures = (v['closures'] as List).cast<Map>();
+          final photos = (v['photos'] as List? ?? []).cast<Map>();
+          final requirements = (v['requirements'] as List? ?? []).cast<Map>();
           return ListView(padding: const EdgeInsets.only(bottom: 32), children: [
             ListTile(
               leading: CircleAvatar(child: Icon(categoryIcon(v['category']))),
@@ -284,6 +361,37 @@ class _OwnerVehicleScreenState extends State<OwnerVehicleScreen> {
                   },
                 ),
               ),
+            Section(
+              title: 'Vehicle photos',
+              trailing: TextButton.icon(onPressed: _addPhoto, icon: const Icon(Icons.add_a_photo), label: const Text('Add')),
+              children: [
+                if (photos.isEmpty) const Text('No catalogue photos yet.'),
+                if (photos.isNotEmpty)
+                  SizedBox(
+                    height: 150,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: photos.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 8),
+                      itemBuilder: (context, index) {
+                        final photo = photos[index];
+                        return Stack(children: [
+                          VehiclePhoto(vehicle: widget.id, photo: photo['id'] as int, width: 184, height: 144),
+                          Positioned(
+                            top: 4,
+                            right: 4,
+                            child: IconButton.filledTonal(
+                              tooltip: 'Remove photo',
+                              onPressed: () => _do(() => api.delete('$_path/photos/${photo['id']}'), 'Vehicle photo removed'),
+                              icon: const Icon(Icons.delete_outline),
+                            ),
+                          ),
+                        ]);
+                      },
+                    ),
+                  ),
+              ],
+            ),
             Section(title: 'Availability', children: [
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
@@ -303,6 +411,7 @@ class _OwnerVehicleScreenState extends State<OwnerVehicleScreen> {
                   final values = await askFields(context, title: 'Edit vehicle', fields: [
                     FieldSpec('name', 'Name', initial: v['name'].toString()),
                     FieldSpec('location', 'Location', initial: v['location'].toString()),
+                    FieldSpec('registration', 'Registration', required: false, initial: v['registration']?.toString() ?? ''),
                     FieldSpec('rate', 'Daily rate (USD)', number: true, initial: v['rate'].toString(),
                         helper: 'Applies to new bookings only'),
                     FieldSpec('description', 'Description', required: false, lines: 3, initial: v['description']?.toString() ?? ''),
@@ -313,6 +422,7 @@ class _OwnerVehicleScreenState extends State<OwnerVehicleScreen> {
               children: [
                 InfoRow('Daily rate', usd(v['rate'])),
                 InfoRow('Location', v['location'].toString()),
+                if ((v['registration'] ?? '').toString().isNotEmpty) InfoRow('Registration', v['registration'].toString()),
                 if ((v['description'] ?? '').toString().isNotEmpty) InfoRow('Description', v['description'].toString()),
               ],
             ),
@@ -333,6 +443,16 @@ class _OwnerVehicleScreenState extends State<OwnerVehicleScreen> {
                 if (pendingFee != null) InfoRow('Waiting for approval', pct(pendingFee['percent']), color: Colors.orange.shade800),
                 for (final f in fees.where((f) => f['state'] == 'rejected'))
                   InfoRow('Rejected ${pct(f['percent'])}', f['reason']?.toString() ?? ''),
+              ],
+            ),
+            Section(
+              title: 'Extra document requirements',
+              trailing: IconButton(tooltip: 'Edit requirements', icon: const Icon(Icons.edit), onPressed: () => _editRequirements(requirements)),
+              children: [
+                const Text('Platform requirements: NID or Passport, plus a driving license for cars.'),
+                const SizedBox(height: 6),
+                if (requirements.isEmpty) const Text('No extra documents required.'),
+                for (final r in requirements) InfoRow(r['kind'].toString(), r['required'] == true ? 'Required' : 'Optional'),
               ],
             ),
             Section(
@@ -369,13 +489,25 @@ class _OwnerVehicleScreenState extends State<OwnerVehicleScreen> {
                 tooltip: 'Add closure',
                 icon: const Icon(Icons.add),
                 onPressed: () async {
+                  final kind = await showDialog<String>(
+                    context: context,
+                    builder: (context) => SimpleDialog(
+                      title: const Text('What is closed?'),
+                      children: [
+                        SimpleDialogOption(onPressed: () => Navigator.pop(context, 'both'), child: const Text('Pickup and return')),
+                        SimpleDialogOption(onPressed: () => Navigator.pop(context, 'pickup'), child: const Text('Pickup only')),
+                        SimpleDialogOption(onPressed: () => Navigator.pop(context, 'return'), child: const Text('Return only')),
+                      ],
+                    ),
+                  );
+                  if (kind == null || !context.mounted) return;
                   final now = DateTime.now();
                   final range = await showDateRangePicker(context: context, firstDate: now, lastDate: now.add(const Duration(days: 365)));
                   if (range == null || !context.mounted) return;
                   final values = await askFields(context, title: 'Closure reason', fields: [const FieldSpec('reason', 'Reason', required: false)]);
                   if (values == null) return;
                   final f = DateFormat('yyyy-MM-dd');
-                  await _do(() => api.post('$_path/closures', {'start': f.format(range.start), 'end': f.format(range.end), 'reason': values['reason']}),
+                  await _do(() => api.post('$_path/closures', {'start': f.format(range.start), 'end': f.format(range.end), 'kind': kind, 'reason': values['reason']}),
                       'Closure added');
                 },
               ),
@@ -384,7 +516,7 @@ class _OwnerVehicleScreenState extends State<OwnerVehicleScreen> {
                 for (final k in closures)
                   ListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: Text('${k['start']} → ${k['end']}'),
+                    title: Text('${k['start']} → ${k['end']} · ${capitalize(k['kind']?.toString() ?? 'both')}'),
                     subtitle: Text((k['reason'] ?? '').toString()),
                     trailing: IconButton(
                       tooltip: 'Remove',

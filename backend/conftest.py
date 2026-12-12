@@ -60,9 +60,9 @@ class Api:
         token = self.post('auth/login', **creds)['access_token']
         return dict(id=i, h={'Authorization': 'Bearer ' + token}, creds=creds)
 
-    def vehicle(self, owner, admin, rate=10, percent=10, category='bicycle', hours=ALL_HOURS, approve=True):
+    def vehicle(self, owner, admin, rate=10, percent=10, category='bicycle', location='Phnom Penh', hours=ALL_HOURS, approve=True):
         v = self.post('vehicles', owner['h'], 201, name='Fixture ' + category, category=category,
-                      location='Phnom Penh', rate=rate, percent=percent, hours=hours)['id']
+                      location=location, rate=rate, percent=percent, hours=hours)['id']
         if approve:
             self.post(f'admin/vehicles/{v}/approve', admin['h'])
         return v

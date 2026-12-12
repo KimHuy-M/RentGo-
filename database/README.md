@@ -8,6 +8,8 @@ Use database/001.sql for Release 1. The root postgres.sql is an obsolete standal
     psql -X -v ON_ERROR_STOP=1 -d rentgo_dev -f database/003.sql
     psql -X -v ON_ERROR_STOP=1 -d rentgo_dev -f database/004.sql
     psql -X -v ON_ERROR_STOP=1 -d rentgo_dev -f database/005.sql
+    psql -X -v ON_ERROR_STOP=1 -d rentgo_dev -f database/006.sql
+    psql -X -v ON_ERROR_STOP=1 -d rentgo_dev -f database/007.sql
     psql -X -v ON_ERROR_STOP=1 -d rentgo_dev -f database/test.sql
 
 The migration runs once in a transaction. Tests create fictional records and roll back. Use a fresh disposable database for another migration test. Never reset a shared database.

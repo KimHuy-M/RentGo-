@@ -30,6 +30,7 @@ class SearchScreen extends StatefulWidget {
 
 class _SearchScreenState extends State<SearchScreen> {
   String? _category;
+  final _location = TextEditingController();
   Moment _pickup = defaultPickup();
   late Moment _return = Moment(_pickup.day.add(const Duration(days: 1)), _pickup.minutes);
   Future<List>? _results;
@@ -45,11 +46,13 @@ class _SearchScreenState extends State<SearchScreen> {
 
   void _search() {
     if (_problem != null) return;
+    final location = _location.text.trim();
     setState(() {
       _results = api.get('vehicles/search', {
         'pickup': _pickup.utc.toIso8601String(),
         'dropoff': _return.utc.toIso8601String(),
         'category': ?_category,
+        if (location.isNotEmpty) 'location': location,
       }).then((v) => v as List);
     });
   }
@@ -71,6 +74,14 @@ class _SearchScreenState extends State<SearchScreen> {
                 onSelected: (_) => setState(() => _category = c),
               ),
           ]),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          child: TextField(
+            controller: _location,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(labelText: 'Location (optional)', prefixIcon: Icon(Icons.location_on_outlined)),
+          ),
         ),
         MomentPicker(label: 'Pickup', value: _pickup, onChanged: (m) => setState(() => _pickup = m)),
         MomentPicker(label: 'Return', value: _return, onChanged: (m) => setState(() => _return = m)),
@@ -229,6 +240,20 @@ class _VehicleScreenState extends State<VehicleScreen> {
             total = multiply(v['rate'], days);
           }
           return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
+            if ((v['photos'] as List? ?? []).isNotEmpty)
+              SizedBox(
+                height: 168,
+                child: ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  scrollDirection: Axis.horizontal,
+                  itemCount: (v['photos'] as List).length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 8),
+                  itemBuilder: (context, index) {
+                    final photo = (v['photos'] as List)[index] as Map;
+                    return VehiclePhoto(vehicle: widget.id, photo: photo['id'] as int, width: 224, height: 160);
+                  },
+                ),
+              ),
             ListTile(
               leading: CircleAvatar(radius: 28, child: Icon(categoryIcon(v['category']), size: 30)),
               title: Text(v['name'].toString(), style: Theme.of(context).textTheme.titleLarge),

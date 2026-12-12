@@ -25,4 +25,4 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: psql -X -v ON_ERROR_STOP=1 -f database/001.sql -f database/test.sql
+      - run: psql -X -v ON_ERROR_STOP=1 -f database/001.sql -f database/002.sql -f database/003.sql -f database/004.sql -f database/005.sql -f database/006.sql -f database/007.sql -f database/test.sql

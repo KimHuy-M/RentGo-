@@ -144,10 +144,120 @@ class _AuthScreenState extends State<AuthScreen> {
                           : Text(_register ? 'Create account' : 'Sign in'),
                     ),
                   ),
+                  if (!_register)
+                    TextButton(
+                      onPressed: _busy ? null : () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RecoveryScreen())),
+                      child: const Text('Forgot password?'),
+                    ),
                   const SizedBox(height: 16),
                   Text('Server: ${Api.baseUrl}', textAlign: TextAlign.center, style: theme.textTheme.bodySmall),
                 ]),
               ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Password recovery is deliberately generic: the API never reveals whether a
+/// phone number has an account, and delivery only works when the trusted SMS
+/// gateway is configured by the deployment operator.
+class RecoveryScreen extends StatefulWidget {
+  const RecoveryScreen({super.key});
+
+  @override
+  State<RecoveryScreen> createState() => _RecoveryScreenState();
+}
+
+class _RecoveryScreenState extends State<RecoveryScreen> {
+  final _form = GlobalKey<FormState>();
+  final _phone = TextEditingController();
+  final _code = TextEditingController();
+  final _password = TextEditingController();
+  bool _requested = false;
+  bool _busy = false;
+  bool _hidden = true;
+
+  Future<void> _request() async {
+    if (!_form.currentState!.validate()) return;
+    setState(() => _busy = true);
+    final ok = await attempt(context, () => api.post('auth/recover', {'phone': normalizePhone(_phone.text)}),
+        done: 'If this number is registered, a recovery code was sent.');
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      if (ok) _requested = true;
+    });
+  }
+
+  Future<void> _reset() async {
+    if (!_form.currentState!.validate()) return;
+    setState(() => _busy = true);
+    final ok = await attempt(context, () => api.post('auth/reset', {'code': _code.text.trim(), 'password': _password.text}),
+        done: 'Password reset. You can now sign in.');
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (ok) Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Reset password')),
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Form(
+              key: _form,
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Text(_requested ? 'Enter the one-time code from the SMS message.' : 'We will send a one-time code to your registered phone number.',
+                    style: Theme.of(context).textTheme.bodyLarge),
+                const SizedBox(height: 20),
+                TextFormField(
+                  controller: _phone,
+                  enabled: !_requested && !_busy,
+                  keyboardType: TextInputType.phone,
+                  decoration: const InputDecoration(labelText: 'Phone number', helperText: 'For example 012 345 678'),
+                  validator: (value) => _phonePattern.hasMatch(normalizePhone(value ?? '')) ? null : 'Enter a valid phone number',
+                ),
+                if (_requested) ...[
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _code,
+                    autocorrect: false,
+                    decoration: const InputDecoration(labelText: 'Recovery code'),
+                    validator: (value) => (value ?? '').trim().isEmpty ? 'Enter the recovery code' : null,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _password,
+                    obscureText: _hidden,
+                    decoration: InputDecoration(
+                      labelText: 'New password',
+                      helperText: '12 to 128 characters',
+                      suffixIcon: IconButton(
+                        tooltip: _hidden ? 'Show password' : 'Hide password',
+                        icon: Icon(_hidden ? Icons.visibility : Icons.visibility_off),
+                        onPressed: () => setState(() => _hidden = !_hidden),
+                      ),
+                    ),
+                    validator: (value) => (value ?? '').length >= 12 ? null : 'Use at least 12 characters',
+                  ),
+                ],
+                const SizedBox(height: 24),
+                FilledButton(
+                  onPressed: _busy ? null : (_requested ? _reset : _request),
+                  child: _busy
+                      ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                      : Text(_requested ? 'Reset password' : 'Send recovery code'),
+                ),
+                if (_requested)
+                  TextButton(onPressed: _busy ? null : () => setState(() => _requested = false), child: const Text('Use a different phone number')),
+              ]),
             ),
           ),
         ),

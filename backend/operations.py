@@ -222,7 +222,16 @@ def change(i:UUID,x:Change,u=Depends(user),c=Depends(db)):
     for kind,t in [('pickup',x.pickup),('return',x.dropoff)]:
         if active and kind=='pickup':continue
         require(c.execute("""SELECT 1 FROM hours WHERE vehicle_id=%s AND kind=%s AND weekday=extract(isodow FROM (%s AT TIME ZONE 'Asia/Phnom_Penh')) AND (%s AT TIME ZONE 'Asia/Phnom_Penh')::time BETWEEN opens AND closes""",(x.vehicle,kind,t,t)).fetchone(),'Outside hours',409)
-    require(not c.execute("""SELECT 1 FROM closure WHERE vehicle_id=%s AND period && daterange((%s AT TIME ZONE 'Asia/Phnom_Penh')::date,(%s AT TIME ZONE 'Asia/Phnom_Penh')::date,'[]')""",(x.vehicle,b['dropoff'] if active else x.pickup,x.dropoff)).fetchone(),'Vehicle closure',409)
+    if active:
+        # A newly added closure must not rewrite an already Active pickup;
+        # only the proposed new return handover is validated for an extension.
+        closed = c.execute("""SELECT 1 FROM closure WHERE vehicle_id=%s AND kind IN ('return','both')
+            AND period @> (%s AT TIME ZONE 'Asia/Phnom_Penh')::date""", (x.vehicle, x.dropoff)).fetchone()
+    else:
+        closed = c.execute("""SELECT 1 FROM closure WHERE vehicle_id=%s AND ((kind IN ('pickup','both')
+            AND period @> (%s AT TIME ZONE 'Asia/Phnom_Penh')::date) OR (kind IN ('return','both')
+            AND period @> (%s AT TIME ZONE 'Asia/Phnom_Penh')::date))""", (x.vehicle, x.pickup, x.dropoff)).fetchone()
+    require(not closed,'Vehicle closure',409)
     same=x.vehicle==b['vehicle_id']
     rate=b['rate'] if same else v['rate']
     percent=b['fee_percent'] if same else v['percent']

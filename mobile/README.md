@@ -4,7 +4,7 @@ Release 1 client for Customers, Owners and Administrators. Cash only. The FastAP
 
 ## Run it locally (Windows, VS Code)
 
-1. Start PostgreSQL 16 and apply `database/001.sql` to `005.sql` to a development database (see `database/README.md`).
+1. Start PostgreSQL 16 and apply `database/001.sql` to `007.sql` to a development database (see `database/README.md`).
 2. Load demo data and start the API from the repository root:
 
        $env:DATABASE_URL = "postgresql://postgres:<password>@localhost:5432/rentgo_dev"
@@ -51,7 +51,6 @@ Created by `python -m backend.seed_demo` (fictional, local only). Password: `Ren
 ## Not built yet
 
 - Choosing a PDF from the phone (file_picker 13 does not build with AGP 9 yet; the API accepts PDFs).
-- Vehicle photos and push notification registration (Firebase).
-- Password recovery screen (the API exists but needs an SMS provider).
-- Admin booking intervention, refund-due date screen, and an in-app PDF viewer.
+- Push notification registration (Firebase).
+- An in-app PDF viewer.
 - Matching the final Figma visual design; the current look uses Material 3 defaults with the RentGo green.

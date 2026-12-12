@@ -1,5 +1,7 @@
 """Regression tests for the December code review fixes."""
-from backend.conftest import slot
+from datetime import timedelta
+
+from backend.conftest import png, slot
 
 
 def test_money_is_sent_as_exact_decimal_strings(api, cast):
@@ -36,3 +38,40 @@ def test_invalid_fields_are_named_without_values(api, cast):
     i = api.reserve(cast['customer'], v, slot(3))
     out = api.post(f'bookings/{i}/reports', cast['customer']['h'], 422, kind='other', reason='x')
     assert out['detail'] == 'Invalid request fields: reason'
+
+
+def test_vehicle_catalogue_photos_are_owner_managed_and_visible_to_customers(api, cast):
+    v = api.vehicle(cast['owner'], cast['admin'])
+    uploaded = api.t.post(f'/api/vehicles/{v}/photos', headers=cast['owner']['h'],
+                          files={'file': ('bike.png', png(), 'image/png')})
+    assert uploaded.status_code == 201, uploaded.text
+    photo = uploaded.json()
+    detail = api.get(f'vehicles/{v}', cast['customer']['h'])
+    assert [item['id'] for item in detail['photos']] == [photo['id']]
+    opened = api.t.get(f'/api/vehicles/{v}/photos/{photo["id"]}', headers=cast['customer']['h'])
+    assert opened.status_code == 200 and opened.headers['content-type'] == 'image/png'
+    assert api.t.delete(f'/api/vehicles/{v}/photos/{photo["id"]}', headers=cast['customer']['h']).status_code == 403
+    assert api.call('DELETE', f'vehicles/{v}/photos/{photo["id"]}', cast['owner']['h']) == {'removed': True}
+
+
+def test_search_filters_available_vehicles_by_location(api, cast):
+    phnom_penh = api.vehicle(cast['owner'], cast['admin'], location='Phnom Penh')
+    api.vehicle(cast['owner'], cast['admin'], location='Siem Reap')
+    pickup = slot(3)
+    rows = api.get('vehicles/search', cast['customer']['h'], pickup=pickup.isoformat(), dropoff=(pickup + timedelta(days=1)).isoformat(), location='phnom')
+    assert phnom_penh in [row['id'] for row in rows]
+    assert all('phnom' in row['location'].lower() for row in rows)
+
+
+def test_closure_can_target_only_pickup_or_only_return(api, cast):
+    v = api.vehicle(cast['owner'], cast['admin'])
+    pickup = slot(3)
+    pickup_day = (pickup + timedelta(hours=7)).date()
+    first = api.post(f'vehicles/{v}/closures', cast['owner']['h'], 201, start=str(pickup_day), end=str(pickup_day), kind='pickup', reason='Pickup counter closed')
+    assert first['kind'] == 'pickup'
+    api.reserve(cast['customer'], v, pickup, status=409)
+    api.call('DELETE', f'vehicles/{v}/closures/{first["id"]}', cast['owner']['h'])
+    return_day = pickup_day + timedelta(days=1)
+    second = api.post(f'vehicles/{v}/closures', cast['owner']['h'], 201, start=str(return_day), end=str(return_day), kind='return', reason='Return counter closed')
+    assert second['kind'] == 'return'
+    api.reserve(cast['customer'], v, pickup, status=409)

@@ -90,6 +90,8 @@ class Listing(Body):
     name:str=Field(min_length=1,max_length=120)
     category:Literal['car','motorcycle','bicycle']
     location:str=Field(min_length=1,max_length=200)
+    registration:str|None=Field(default=None,max_length=40)
+    description:str|None=Field(default=None,max_length=2000)
     rate:Decimal=Field(gt=0,max_digits=12,decimal_places=2)
     percent:Decimal=Field(ge=0,le=100,decimal_places=2)
     hours:list[Window]=Field(min_length=2,max_length=56)
@@ -97,7 +99,7 @@ class Listing(Body):
 def submit(x:Listing,u=Depends(user),c=Depends(db)):
     require('owner' in u['roles'])
     require({w.kind for w in x.hours}=={'pickup','return'},'Both schedules required',422)
-    v=c.execute("INSERT INTO vehicle(owner_id,name,category,location,rate,listing) VALUES(%s,%s,%s,%s,%s,'pending') RETURNING id",(u['id'],x.name,x.category,x.location,x.rate)).fetchone()['id']
+    v=c.execute("INSERT INTO vehicle(owner_id,name,category,location,registration,description,rate,listing) VALUES(%s,%s,%s,%s,%s,%s,%s,'pending') RETURNING id",(u['id'],x.name,x.category,x.location,x.registration,x.description,x.rate)).fetchone()['id']
     for w in x.hours:
         c.execute('INSERT INTO hours VALUES(%s,%s,%s,%s,%s)',(v,w.weekday,w.kind,w.opens,w.closes))
     c.execute('INSERT INTO fee_policy(vehicle_id,percent) VALUES(%s,%s)',(v,x.percent))

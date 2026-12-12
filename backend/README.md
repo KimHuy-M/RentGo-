@@ -1,6 +1,6 @@
 # Development API
 
-Use a disposable PostgreSQL 16 database. From the repository root set DATABASE_URL to its PostgreSQL connection URI in your environment. Never commit credentials. Apply database/001.sql once, then database/002.sql, database/003.sql, database/004.sql and database/005.sql in order with psql -X -v ON_ERROR_STOP=1. Use a separate restricted runtime database account in deployment.
+Use a disposable PostgreSQL 16 database. From the repository root set DATABASE_URL to its PostgreSQL connection URI in your environment. Never commit credentials. Apply database/001.sql once, then database/002.sql, database/003.sql, database/004.sql, database/005.sql, database/006.sql and database/007.sql in order with psql -X -v ON_ERROR_STOP=1. Use a separate restricted runtime database account in deployment.
 
     python -m pip install -r backend/requirements.txt
     python -m uvicorn backend.app:app --host 127.0.0.1
@@ -30,7 +30,7 @@ Development only. Use fictional evidence. Before live deployment implement phone
 
 ## Running the tests on Windows
 
-Install PostgreSQL 16, create a disposable database such as `rentgo_test`, apply 001.sql to 005.sql, then from the repository root:
+Install PostgreSQL 16, create a disposable database such as `rentgo_test`, apply 001.sql to 007.sql, then from the repository root:
 
     $env:DATABASE_URL = "postgresql://postgres:<password>@localhost:5432/rentgo_test"
     python -m pytest -q backend

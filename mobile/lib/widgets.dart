@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'api.dart';
@@ -153,6 +155,55 @@ class InfoRow extends StatelessWidget {
               style: TextStyle(fontWeight: strong ? FontWeight.bold : FontWeight.w500, color: color)),
         ),
       ]),
+    );
+  }
+}
+
+/// Authenticated catalogue image that keeps the bearer token out of public URLs.
+class VehiclePhoto extends StatefulWidget {
+  const VehiclePhoto({super.key, required this.vehicle, required this.photo, this.width = 180, this.height = 128});
+  final String vehicle;
+  final int photo;
+  final double width;
+  final double height;
+
+  @override
+  State<VehiclePhoto> createState() => _VehiclePhotoState();
+}
+
+class _VehiclePhotoState extends State<VehiclePhoto> {
+  late Future<Uint8List> _image;
+
+  @override
+  void initState() {
+    super.initState();
+    _image = api.downloadVehiclePhoto(widget.vehicle, widget.photo);
+  }
+
+  @override
+  void didUpdateWidget(covariant VehiclePhoto oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.vehicle != widget.vehicle || oldWidget.photo != widget.photo) {
+      _image = api.downloadVehiclePhoto(widget.vehicle, widget.photo);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: widget.width,
+      height: widget.height,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: FutureBuilder<Uint8List>(
+          future: _image,
+          builder: (context, snapshot) {
+            if (snapshot.hasData) return Image.memory(snapshot.data!, fit: BoxFit.cover);
+            if (snapshot.hasError) return ColoredBox(color: Theme.of(context).colorScheme.surfaceContainerHighest, child: const Icon(Icons.broken_image_outlined));
+            return ColoredBox(color: Theme.of(context).colorScheme.surfaceContainerHighest, child: const Center(child: CircularProgressIndicator()));
+          },
+        ),
+      ),
     );
   }
 }

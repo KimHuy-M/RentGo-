@@ -6,12 +6,13 @@ from datetime import date, timedelta, datetime, timezone
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
+import secrets
 
-from fastapi import Depends, Query
+from fastapi import Depends, File, Query, Response, UploadFile
 from pydantic import Field, AwareDatetime
 
 from backend.app import app, db, user, booking, require, Body, Window
-from backend.operations import Note, admin, visible, live
+from backend.operations import Note, admin, inspect_file, live, visible
 
 LOCAL = 'Asia/Phnom_Penh'
 OPEN = "('ST-01','ST-02','ST-03')"
@@ -49,6 +50,7 @@ def charged_days(pickup, dropoff):
 @app.get('/api/vehicles/search')
 def search(pickup: AwareDatetime, dropoff: AwareDatetime,
            category: Literal['car', 'motorcycle', 'bicycle'] | None = None,
+           location: str | None = Query(default=None, max_length=200),
            u=Depends(user), c=Depends(db)):
     """Customer search: vehicles that the reserve() function would accept for this period."""
     check_period(pickup, dropoff, datetime.now(timezone.utc))
@@ -59,17 +61,19 @@ def search(pickup: AwareDatetime, dropoff: AwareDatetime,
         FROM vehicle v JOIN fee_policy f ON f.vehicle_id=v.id AND f.state='approved'
         WHERE v.listing='published' AND v.operational='available'
           AND (%(cat)s::text IS NULL OR v.category=%(cat)s)
+          AND (coalesce(%(location)s,'')='' OR position(lower(%(location)s) in lower(v.location))>0)
           AND EXISTS(SELECT FROM hours h WHERE h.vehicle_id=v.id AND h.kind='pickup'
                 AND h.weekday=extract(isodow FROM (%(a)s::timestamptz AT TIME ZONE '{LOCAL}'))
                 AND (%(a)s::timestamptz AT TIME ZONE '{LOCAL}')::time BETWEEN h.opens AND h.closes)
           AND EXISTS(SELECT FROM hours h WHERE h.vehicle_id=v.id AND h.kind='return'
                 AND h.weekday=extract(isodow FROM (%(z)s::timestamptz AT TIME ZONE '{LOCAL}'))
                 AND (%(z)s::timestamptz AT TIME ZONE '{LOCAL}')::time BETWEEN h.opens AND h.closes)
-          AND NOT EXISTS(SELECT FROM closure k WHERE k.vehicle_id=v.id AND k.period &&
-                daterange((%(a)s::timestamptz AT TIME ZONE '{LOCAL}')::date,(%(z)s::timestamptz AT TIME ZONE '{LOCAL}')::date,'[]'))
+          AND NOT EXISTS(SELECT FROM closure k WHERE k.vehicle_id=v.id AND (
+                (k.kind IN ('pickup','both') AND k.period @> (%(a)s::timestamptz AT TIME ZONE '{LOCAL}')::date)
+                OR (k.kind IN ('return','both') AND k.period @> (%(z)s::timestamptz AT TIME ZONE '{LOCAL}')::date)))
           AND NOT EXISTS(SELECT FROM booking b WHERE b.vehicle_id=v.id AND b.status IN {OPEN}
                 AND tstzrange(b.pickup,b.dropoff,'[)') && tstzrange(%(a)s::timestamptz,%(z)s::timestamptz,'[)'))
-        ORDER BY v.rate,v.name""", dict(a=pickup, z=dropoff, cat=category)).fetchall()
+        ORDER BY v.rate,v.name""", dict(a=pickup, z=dropoff, cat=category, location=location.strip() if location else None)).fetchall()
     days = charged_days(pickup, dropoff)
     for r in rows:
         r['days'] = days
@@ -81,15 +85,61 @@ def search(pickup: AwareDatetime, dropoff: AwareDatetime,
 def vehicle_detail(v: UUID, u=Depends(user), c=Depends(db)):
     row = vehicle_for(c, v, u)
     row['hours'] = c.execute('SELECT weekday,kind,opens,closes FROM hours WHERE vehicle_id=%s ORDER BY kind,weekday,opens', (v,)).fetchall()
-    row['closures'] = [dict(id=k['id'], start=k['period'].lower, end=k['period'].upper - timedelta(days=1), reason=k['reason'])
-                       for k in c.execute('SELECT id,period,reason FROM closure WHERE vehicle_id=%s ORDER BY lower(period)', (v,))]
+    row['closures'] = [dict(id=k['id'], start=k['period'].lower, end=k['period'].upper - timedelta(days=1), kind=k['kind'], reason=k['reason'])
+                       for k in c.execute('SELECT id,period,kind,reason FROM closure WHERE vehicle_id=%s ORDER BY lower(period)', (v,))]
     row['requirements'] = c.execute('SELECT kind,required FROM requirement WHERE vehicle_id=%s ORDER BY kind', (v,)).fetchall()
+    row['photos'] = c.execute('SELECT id,mime,bytes,position,created_at FROM photo WHERE vehicle_id=%s ORDER BY position,id', (v,)).fetchall()
     fees = c.execute("SELECT percent,state,reason,created_at FROM fee_policy WHERE vehicle_id=%s AND state IN ('approved','pending','rejected') ORDER BY id", (v,)).fetchall()
     row['fee_policy'] = next((f for f in fees if f['state'] == 'approved'), None)
     if row['owner_id'] == u['id'] or 'admin' in u['roles']:
         row['fee_history'] = fees
         row['reviews_log'] = c.execute('SELECT decision,reason,at_time FROM listing_review WHERE vehicle_id=%s ORDER BY id', (v,)).fetchall()
     return row
+
+
+# ---------------------------------------------------------------- vehicle photos
+
+def photo_metadata(c, vehicle_id):
+    return c.execute('SELECT id,mime,bytes,position,created_at FROM photo WHERE vehicle_id=%s ORDER BY position,id',
+                     (vehicle_id,)).fetchall()
+
+
+@app.get('/api/vehicles/{v}/photos')
+def photos(v: UUID, u=Depends(user), c=Depends(db)):
+    """Metadata only; image bytes use the single-photo endpoint below."""
+    vehicle_for(c, v, u)
+    return photo_metadata(c, v)
+
+
+@app.post('/api/vehicles/{v}/photos', status_code=201)
+def add_photo(v: UUID, file: UploadFile = File(...), u=Depends(user), c=Depends(db)):
+    """Owner-only JPEG/PNG upload for catalogue media; PDFs are private documents, never vehicle photos."""
+    own_vehicle(c, v, u)
+    data = file.file.read(10485761)
+    require(len(data) <= 10485760, 'File exceeds 10 MB', 413)
+    mime, _ = inspect_file(data)
+    require(mime in ('image/jpeg', 'image/png'), 'Use a valid JPEG or PNG vehicle photo', 422)
+    position = c.execute('SELECT coalesce(max(position),-1)+1 AS next FROM photo WHERE vehicle_id=%s', (v,)).fetchone()['next']
+    row = c.execute('INSERT INTO photo(vehicle_id,object_key,position,mime,bytes) VALUES(%s,%s,%s,%s,%s) RETURNING id,mime,bytes,position,created_at',
+                    (v, secrets.token_hex(24), position, mime, len(data))).fetchone()
+    c.execute('INSERT INTO photo_file(photo_id,body) VALUES(%s,%s)', (row['id'], data))
+    return row
+
+
+@app.get('/api/vehicles/{v}/photos/{p}')
+def photo_file(v: UUID, p: int, u=Depends(user), c=Depends(db)):
+    vehicle_for(c, v, u)
+    row = c.execute('SELECT p.mime,f.body FROM photo p JOIN photo_file f ON f.photo_id=p.id WHERE p.id=%s AND p.vehicle_id=%s',
+                    (p, v)).fetchone()
+    require(row, 'Unknown photo', 404)
+    return Response(bytes(row['body']), media_type=row['mime'], headers={'Cache-Control': 'private, max-age=300', 'X-Content-Type-Options': 'nosniff'})
+
+
+@app.delete('/api/vehicles/{v}/photos/{p}')
+def remove_photo(v: UUID, p: int, u=Depends(user), c=Depends(db)):
+    own_vehicle(c, v, u)
+    require(c.execute('DELETE FROM photo WHERE id=%s AND vehicle_id=%s', (p, v)).rowcount, 'Unknown photo', 404)
+    return {'removed': True}
 
 
 # ---------------------------------------------------------------- owner listing management
@@ -130,6 +180,7 @@ def set_hours(v: UUID, x: Hours, u=Depends(user), c=Depends(db)):
 class Closure(Body):
     start: date
     end: date
+    kind: Literal['pickup', 'return', 'both'] = 'both'
     reason: str = Field(default='', max_length=500)
 
 
@@ -138,8 +189,8 @@ def add_closure(v: UUID, x: Closure, u=Depends(user), c=Depends(db)):
     """Temporary closure for future bookings; existing reservations are kept (P23 pattern)."""
     own_vehicle(c, v, u)
     require(x.start <= x.end, 'End must not be before start', 422)
-    return c.execute("INSERT INTO closure(vehicle_id,period,reason) VALUES(%s,daterange(%s,%s,'[]'),%s) RETURNING id",
-                     (v, x.start, x.end, x.reason)).fetchone()
+    return c.execute("INSERT INTO closure(vehicle_id,period,kind,reason) VALUES(%s,daterange(%s,%s,'[]'),%s,%s) RETURNING id,kind",
+                     (v, x.start, x.end, x.kind, x.reason)).fetchone()
 
 
 @app.delete('/api/vehicles/{v}/closures/{k}')
@@ -270,6 +321,10 @@ def booking_detail(i: UUID, u=Depends(user), c=Depends(db)):
         LEFT JOIN rental_balance r ON r.id=b.id WHERE b.id=%s""", (i,)).fetchone()
     row['cancellation'] = c.execute('SELECT fee,state,requested_at,settled_at FROM cancellation WHERE booking_id=%s ORDER BY id DESC LIMIT 1', (i,)).fetchone()
     row['handovers'] = c.execute('SELECT kind,condition_notes,original_kind,acknowledgement,actual_at FROM handover WHERE booking_id=%s', (i,)).fetchall()
+    row['requirements'] = c.execute('SELECT kind,required FROM requirement WHERE vehicle_id=%s ORDER BY kind', (row['vehicle_id'],)).fetchall()
+    # This exposes the agreed revised total and any Cash-refund due date, but
+    # never the underlying private consent file.
+    row['arrangements'] = c.execute('SELECT kind,amount,due_at,agreement,created_at FROM arrangement WHERE booking_id=%s ORDER BY id', (i,)).fetchall()
     row['review'] = c.execute('SELECT stars,body,hidden,created_at FROM review WHERE booking_id=%s', (i,)).fetchone()
     return row
 

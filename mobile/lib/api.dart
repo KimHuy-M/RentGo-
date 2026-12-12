@@ -133,6 +133,28 @@ class Api {
     if (response.statusCode != 200) throw ApiException(response.statusCode, 'You cannot open this document');
     return response.bodyBytes;
   }
+
+  /// Uploads a JPEG or PNG that is displayed on a vehicle catalogue listing.
+  Future<Map<String, dynamic>> uploadVehiclePhoto(String vehicle, {required Uint8List bytes, required String filename}) async {
+    bool startsWith(List<int> sig) => bytes.length >= sig.length && Iterable.generate(sig.length).every((i) => bytes[i] == sig[i]);
+    final type = startsWith(const [0x89, 0x50, 0x4E, 0x47]) ? MediaType('image', 'png') : MediaType('image', 'jpeg');
+    final request = http.MultipartRequest('POST', _uri('vehicles/$vehicle/photos'))
+      ..headers['Authorization'] = 'Bearer $_token'
+      ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: filename, contentType: type));
+    final http.Response response;
+    try {
+      response = await http.Response.fromStream(await _client.send(request).timeout(const Duration(seconds: 60)));
+    } catch (_) {
+      throw ApiException(0, 'Photo upload failed. Check your connection.');
+    }
+    return Map<String, dynamic>.from(_decode(response) as Map);
+  }
+
+  Future<Uint8List> downloadVehiclePhoto(String vehicle, int photo) async {
+    final response = await _client.get(_uri('vehicles/$vehicle/photos/$photo'), headers: _headers).timeout(const Duration(seconds: 30));
+    if (response.statusCode != 200) throw ApiException(response.statusCode, 'You cannot open this vehicle photo');
+    return response.bodyBytes;
+  }
 }
 
 final api = Api();

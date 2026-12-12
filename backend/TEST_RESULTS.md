@@ -1,8 +1,8 @@
 # Backend acceptance test record
 
-Run 10 December 2026 on Windows 11, PostgreSQL 16.16, Python 3.14, against a disposable `rentgo_test` database with migrations 001–005 applied. Fictional accounts and documents only.
+Run 12 December 2026 on Windows 11, PostgreSQL 16.16, Python 3.14, against a disposable validation database with migrations 001–007 applied. Fictional accounts and documents only.
 
-Result: **45 passed, 0 failed** (`python -m pytest -q backend`). `database/test.sql` passed on 5 December (no database changes since).
+Result: **48 passed, 0 failed** (`python -m pytest -q backend`). `database/test.sql` passed with the full migration sequence. Pytest reported two non-failing environment warnings (the installed TestClient deprecation and an inaccessible pre-existing cache directory).
 
 | AT ID | Test | Result |
 |---|---|---|
@@ -62,5 +62,8 @@ Result: **45 passed, 0 failed** (`python -m pytest -q backend`). `database/test.
 | One inconsistent booking is logged and skipped; other deadlines still expire to ST-06 | `test_one_broken_booking_does_not_block_the_deadline_job` | Passed |
 | Owner is notified when a listing is published | `test_listing_approval_notifies_owner` | Passed |
 | 422 responses name the invalid field without echoing values | `test_invalid_fields_are_named_without_values` | Passed |
+| Owner-managed JPEG/PNG catalogue photos are visible to signed-in customers | `test_vehicle_catalogue_photos_are_owner_managed_and_visible_to_customers` | Passed |
+| Search location text narrows available catalogue results | `test_search_filters_available_vehicles_by_location` | Passed |
+| A closure can independently block pickup or return | `test_closure_can_target_only_pickup_or_only_return` | Passed |
 
 Flutter: `flutter analyze` clean, `flutter test` 7 passed.

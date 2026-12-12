@@ -120,6 +120,9 @@ class _BookingScreenState extends State<BookingScreen> {
           final owner = b['owner_id'] == api.myId;
           final status = b['status'].toString();
           final netDue = b['net_due'];
+          final arrangements = (b['arrangements'] as List? ?? []).cast<Map>();
+          final revisions = arrangements.where((arrangement) => arrangement['kind'] == 'agreed total').toList();
+          final revision = revisions.isEmpty ? null : revisions.last;
           return ListView(padding: const EdgeInsets.only(bottom: 32), children: [
             if (widget.justBooked)
               Card(
@@ -158,6 +161,21 @@ class _BookingScreenState extends State<BookingScreen> {
               for (final l in (b['ledger'] as List))
                 InfoRow('${l['reverses'] != null ? 'Correction: ' : ''}${ledgerLabel(l['kind'])}', '${usd(l['amount'])} · ${shortDate(l['at_time'])}'),
             ]),
+            if (revision != null || isNegative(netDue))
+              Section(title: 'Refund obligation', children: [
+                InfoRow('Original rental total', usd(b['total'])),
+                if (revision != null) InfoRow('Agreed revised total', usd(revision['amount'])),
+                if (revision?['due_at'] != null) InfoRow('Agreed Cash return date', dateTime(revision!['due_at'])),
+                if (isNegative(netDue))
+                  InfoRow('Owner owes Customer', usd(netDue.toString().replaceFirst('-', '')), strong: true, color: Colors.orange.shade800),
+                const SizedBox(height: 6),
+                Text(
+                  customer
+                      ? 'Any refund is returned in Cash and recorded here; RentGo does not transfer money online.'
+                      : 'Record each actual Cash return using Record Cash; the balance comes from the immutable ledger.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ]),
             Section(title: customer ? 'Owner contact' : 'Customer contact', children: [
               ..._contact(context, customer ? 'owner' : 'customer', b),
             ]),
@@ -202,13 +220,22 @@ class _BookingScreenState extends State<BookingScreen> {
   Widget _documents(BuildContext context, Map b, bool customer, bool owner, String status) {
     final docs = (b['documents'] as List).cast<Map>();
     final canUpload = (customer || owner) && (status == 'ST-01' || status == 'ST-03');
-    final needed = ['NID or passport', if (b['category'] == 'car') 'license'];
+    final requirements = (b['requirements'] as List? ?? []).cast<Map>();
+    final kinds = <String, String>{...documentKinds};
+    for (final requirement in requirements) {
+      kinds[requirement['kind'].toString()] = requirement['kind'].toString();
+    }
+    final needed = [
+      'NID or passport',
+      if (b['category'] == 'car') 'license',
+      for (final requirement in requirements.where((item) => item['required'] == true)) requirement['kind'].toString(),
+    ];
     return Section(
       title: 'Documents (private)',
       trailing: canUpload
           ? TextButton.icon(
               onPressed: () async {
-                if (await uploadDocument(context, widget.id, ownerCorrection: owner)) _loader.currentState?.reload();
+                if (await uploadDocument(context, widget.id, ownerCorrection: owner, kinds: kinds)) _loader.currentState?.reload();
               },
               icon: const Icon(Icons.upload_file),
               label: const Text('Add'))
@@ -255,11 +282,20 @@ class _BookingScreenState extends State<BookingScreen> {
       add('Change booking or vehicle', Icons.edit_calendar, () => _change(b));
     }
     if (api.isAdmin && !owner && status == 'ST-01') add('Approve grace above 120 min', Icons.timer, () => _grace(b));
+    if (api.isAdmin && const ['ST-01', 'ST-02', 'ST-05', 'ST-06'].contains(status)) {
+      add('Administrator intervention', Icons.gavel, () => _intervene(b));
+    }
     if (owner && status == 'ST-03') {
       add('Return: inspect and complete', Icons.assignment_turned_in, () => _handover(b, 'return'), primary: true);
       add('Extend rental', Icons.more_time, () => _change(b));
     }
-    if (owner && (status == 'ST-03' || status == 'ST-04')) add('Record Cash', Icons.payments, () => _cash(b));
+    if (owner && (status == 'ST-03' || status == 'ST-04')) {
+      add('Record Cash', Icons.payments, () => _cash(b));
+      add('Agree lower rental price / refund', Icons.price_change, () => _reprice(b));
+    }
+    if (customer && isNegative(b['net_due'])) {
+      add('Report unreturned refund', Icons.currency_exchange, () => _report(owner && b['review'] != null, initialKind: 'refund'));
+    }
     if (customer || owner) add('Report an issue to Admin', Icons.flag, () => _report(owner && b['review'] != null));
     if (buttons.isEmpty) return const SizedBox.shrink();
     return Section(title: 'Actions', children: [for (final w in buttons) Padding(padding: const EdgeInsets.only(bottom: 8), child: w)]);
@@ -345,8 +381,8 @@ class _BookingScreenState extends State<BookingScreen> {
     }, 'Grace updated');
   }
 
-  Future<void> _report(bool canReportReview) async {
-    var kind = 'other';
+  Future<void> _report(bool canReportReview, {String initialKind = 'other'}) async {
+    var kind = initialKind;
     final kinds = {
       'refund': 'Refund not returned',
       'unpaid': 'Unpaid balance',
@@ -405,6 +441,16 @@ class _BookingScreenState extends State<BookingScreen> {
     final out = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => ChangeScreen(booking: b)));
     if (out == true) _loader.currentState?.reload();
   }
+
+  Future<void> _reprice(Map b) async {
+    final out = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => RepriceScreen(booking: b)));
+    if (out == true) _loader.currentState?.reload();
+  }
+
+  Future<void> _intervene(Map b) async {
+    final out = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => InterventionScreen(booking: b)));
+    if (out == true) _loader.currentState?.reload();
+  }
 }
 
 String ledgerLabel(dynamic kind) => switch (kind) {
@@ -426,7 +472,7 @@ const documentKinds = {
 };
 
 /// Take a photo or choose a JPG/PNG/PDF and upload it as a private booking document.
-Future<bool> uploadDocument(BuildContext context, String booking, {bool ownerCorrection = false, String? kind}) async {
+Future<bool> uploadDocument(BuildContext context, String booking, {bool ownerCorrection = false, String? kind, Map<String, String> kinds = documentKinds}) async {
   var chosenKind = kind ?? 'NID';
   final reason = TextEditingController();
   final source = await showDialog<String>(
@@ -438,7 +484,7 @@ Future<bool> uploadDocument(BuildContext context, String booking, {bool ownerCor
           DropdownButtonFormField<String>(
             initialValue: chosenKind,
             decoration: const InputDecoration(labelText: 'Document type'),
-            items: [for (final e in documentKinds.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
+            items: [for (final e in kinds.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
             onChanged: (v) => setState(() => chosenKind = v!),
           ),
           if (ownerCorrection) ...[
@@ -705,6 +751,181 @@ class _CashScreenState extends State<CashScreen> {
           const Padding(
             padding: EdgeInsets.only(top: 12),
             child: Text('Entries cannot be edited or deleted. A correction keeps the original and adds the right amount.'),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Exceptional booking cancellation/restoration is restricted to Administrators
+/// and always needs an existing evidence file from the booking.
+class InterventionScreen extends StatefulWidget {
+  const InterventionScreen({super.key, required this.booking});
+  final Map booking;
+
+  @override
+  State<InterventionScreen> createState() => _InterventionScreenState();
+}
+
+class _InterventionScreenState extends State<InterventionScreen> {
+  final _form = GlobalKey<FormState>();
+  final _reason = TextEditingController();
+  String? _evidence;
+  late String _action;
+
+  @override
+  void initState() {
+    super.initState();
+    _action = const ['ST-01', 'ST-02'].contains(widget.booking['status']) ? 'cancel' : 'restore';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final b = widget.booking;
+    final documents = (b['documents'] as List).cast<Map>();
+    final canCancel = const ['ST-01', 'ST-02'].contains(b['status']);
+    final canRestore = const ['ST-05', 'ST-06'].contains(b['status']);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Administrator intervention')),
+      body: Form(
+        key: _form,
+        child: ListView(padding: const EdgeInsets.all(16), children: [
+          Text('Current status: ${statusLabels[b['status']] ?? b['status']}', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
+          const Text('Use this only after reviewing the booking timeline and supporting evidence. The API preserves the audit trail and notifies both parties.'),
+          const SizedBox(height: 16),
+          DropdownButtonFormField<String>(
+            initialValue: _action,
+            decoration: const InputDecoration(labelText: 'Action'),
+            items: [
+              if (canCancel) const DropdownMenuItem(value: 'cancel', child: Text('Cancel this booking exceptionally')),
+              if (canRestore) const DropdownMenuItem(value: 'restore', child: Text('Restore the booking')),
+            ],
+            onChanged: (value) => setState(() => _action = value!),
+          ),
+          const SizedBox(height: 12),
+          if (documents.isEmpty)
+            const Text('No evidence is available to this Admin yet. Assign yourself to the related report case, then reopen the booking before intervening.')
+          else
+            DropdownButtonFormField<String>(
+              initialValue: _evidence,
+              decoration: const InputDecoration(labelText: 'Supporting document'),
+              items: [
+                for (final document in documents)
+                  DropdownMenuItem(value: document['id'].toString(), child: Text('${documentKinds[document['kind']] ?? document['kind']} · ${shortDate(document['created_at'])}')),
+              ],
+              onChanged: (value) => setState(() => _evidence = value),
+            ),
+          const SizedBox(height: 12),
+          TextFormField(
+            controller: _reason,
+            maxLines: 3,
+            decoration: const InputDecoration(labelText: 'Reason for the intervention'),
+            validator: (value) => (value ?? '').trim().length >= 3 ? null : 'At least 3 characters',
+          ),
+          const SizedBox(height: 20),
+          FilledButton.icon(
+            onPressed: _evidence == null
+                ? null
+                : () async {
+                    if (!_form.currentState!.validate()) return;
+                    final ok = await attempt(context, () => api.post('admin/bookings/${b['id']}/intervene', {
+                          'action': _action,
+                          'evidence': _evidence,
+                          'reason': _reason.text.trim(),
+                        }), done: 'Intervention recorded');
+                    if (ok && context.mounted) Navigator.pop(context, true);
+                  },
+            icon: const Icon(Icons.gavel),
+            label: const Text('Record intervention'),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Owner records a mutually agreed lower total. When Cash already received is
+/// higher than the revised total, the API creates a tracked Cash refund due.
+class RepriceScreen extends StatefulWidget {
+  const RepriceScreen({super.key, required this.booking});
+  final Map booking;
+
+  @override
+  State<RepriceScreen> createState() => _RepriceScreenState();
+}
+
+class _RepriceScreenState extends State<RepriceScreen> {
+  final _form = GlobalKey<FormState>();
+  final _total = TextEditingController();
+  final _reason = TextEditingController();
+  late Moment _due;
+  String? _evidence;
+
+  @override
+  void initState() {
+    super.initState();
+    final local = DateTime.now().toUtc().add(cambodiaOffset).add(const Duration(days: 1));
+    _due = Moment(DateTime(local.year, local.month, local.day), 12 * 60);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final b = widget.booking;
+    final consents = (b['documents'] as List).cast<Map>().where((doc) => doc['kind'] == 'consent').toList();
+    return Scaffold(
+      appBar: AppBar(title: const Text('Agree lower rental price')),
+      body: Form(
+        key: _form,
+        child: ListView(padding: const EdgeInsets.all(16), children: [
+          InfoRow('Current rental total', usd(b['total']), strong: true),
+          const SizedBox(height: 8),
+          const Text('Use this only when both parties agree to reduce the rental total. If Cash collected exceeds the new total, the Owner owes the difference and must return it in Cash by the agreed date.'),
+          const SizedBox(height: 16),
+          TextFormField(
+            controller: _total,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(labelText: 'Agreed revised total (USD)', prefixText: '\$ '),
+            validator: (value) => RegExp(r'^\d+(\.\d{1,2})?$').hasMatch((value ?? '').trim()) ? null : 'Use an amount with up to 2 decimals',
+          ),
+          const SizedBox(height: 12),
+          MomentPicker(label: 'Agreed Cash return due date', value: _due, onChanged: (moment) => setState(() => _due = moment)),
+          const SizedBox(height: 12),
+          if (consents.isEmpty)
+            const Text('Upload the Customer’s agreement as a consent document before recording the revised price.')
+          else
+            DropdownButtonFormField<String>(
+              initialValue: _evidence,
+              decoration: const InputDecoration(labelText: 'Customer consent document'),
+              items: [for (final doc in consents) DropdownMenuItem(value: doc['id'].toString(), child: Text('Consent · ${shortDate(doc['created_at'])}'))],
+              onChanged: (value) => setState(() => _evidence = value),
+            ),
+          const SizedBox(height: 12),
+          TextFormField(
+            controller: _reason,
+            maxLines: 3,
+            decoration: const InputDecoration(labelText: 'What was agreed'),
+            validator: (value) => (value ?? '').trim().length >= 3 ? null : 'Describe the agreement (at least 3 characters)',
+          ),
+          const SizedBox(height: 20),
+          FilledButton(
+            onPressed: _evidence == null
+                ? null
+                : () async {
+                    if (!_form.currentState!.validate()) return;
+                    final ok = await attempt(context, () async {
+                      final out = await api.post('bookings/${b['id']}/agreed-price', {
+                        'total': _total.text.trim(),
+                        'evidence': _evidence,
+                        'due_at': _due.utc.toIso8601String(),
+                        'reason': _reason.text.trim(),
+                      });
+                      if (context.mounted) toast(context, 'Saved. Current balance: ${usd(out['net_due'])}');
+                    });
+                    if (ok && context.mounted) Navigator.pop(context, true);
+                  },
+            child: const Text('Record agreement'),
           ),
         ]),
       ),
